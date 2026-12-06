@@ -1,0 +1,30 @@
+{
+  "ignoreHosts": [
+    "*.doubleclick.net",
+    "*.googlesyndication.com",
+    "*.imasdk.googleapis.com",
+    "*.google-analytics.com",
+    "*.adnxs.com",
+    "*.moatads.com",
+    "*.adroll.com",
+    "*.criteo.com",
+    "*.pubmatic.com",
+    "*.rubiconproject.com",
+    "*.openx.net",
+    "*.casalemedia.com",
+    "*.appnexus.com",
+    "*.scorecardresearch.com",
+    "*.quantserve.com",
+    "*.outbrain.com",
+    "*.taboola.com",
+    "*.advertising.com",
+    "*.adtechus.com",
+    "*.yieldmo.com",
+    "*.chartbeat.com",
+    "*.hotjar.com",
+    "*.newrelic.com",
+    "*.sentry.io",
+    "*.amplitude.com",
+    "*.mixpanel.com"
+  ]
+}
