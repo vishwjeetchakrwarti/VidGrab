@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="20"
+    android:viewportHeight="20">
+    <!-- White circular background -->
+    <path
+        android:fillColor="#EBEBFA"
+        android:pathData="M10,0A10,10 0 1,0 20,10A10,10 0 0,0 10,0z" />
+    <!-- Purple Play triangle -->
+    <path
+        android:fillColor="#4A35E8"
+        android:pathData="M8,6 L14,10 L8,14 Z" />
+</vector>
