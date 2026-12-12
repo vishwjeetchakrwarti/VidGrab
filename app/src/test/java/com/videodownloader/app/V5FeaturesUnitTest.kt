@@ -4,6 +4,7 @@ import com.videodownloader.app.data.engine.DownloadRouter
 import com.videodownloader.app.data.engine.N3u8DlEngine
 import com.videodownloader.app.data.engine.PlaylistEngine
 import com.videodownloader.app.data.model.*
+import com.videodownloader.app.data.repository.ContactUsValidator
 import com.videodownloader.app.ui.playlist.PlaylistQueueHelper
 import org.junit.Assert.*
 import org.junit.Test
@@ -447,5 +448,287 @@ class V5FeaturesUnitTest {
 
         val multiAudioOnlySel = StreamSelection(audio = listOf(aEn, aHi))
         assertEquals("mkv", vm.pickContainer(multiAudioOnlySel))
+    }
+
+    @Test
+    fun contactUs_splitEmailAndValidation_handlesPresetsAndOtherCustomDomain() {
+        assertEquals("", ContactUsValidator.buildConfirmedEmail("alex", EmailDomainOption.NONE, ""))
+        assertEquals("alex@gmail.com", ContactUsValidator.buildConfirmedEmail(" alex ", EmailDomainOption.GMAIL, ""))
+        assertEquals("alex@outlook.com", ContactUsValidator.buildConfirmedEmail("alex", EmailDomainOption.OUTLOOK, ""))
+        assertEquals("alex@yahoo.com", ContactUsValidator.buildConfirmedEmail("alex", EmailDomainOption.YAHOO, ""))
+        assertEquals("alex@company.org", ContactUsValidator.buildConfirmedEmail("alex", EmailDomainOption.OTHER, " @Company.org "))
+
+        val validForm = ContactUsValidator.validateForm(
+            usernameInput = "alex.dev",
+            domainOption = EmailDomainOption.OTHER,
+            customDomainInput = "vidgrab.org",
+            title = "Feedback",
+            message = "Download speed works well.",
+            attachments = emptyList(),
+        )
+        assertTrue(validForm.isValid)
+        assertEquals("alex.dev@vidgrab.org", validForm.confirmedEmail)
+
+        val badUser = ContactUsValidator.validateForm(
+            usernameInput = "alex@gmail.com",
+            domainOption = EmailDomainOption.GMAIL,
+            customDomainInput = "",
+            title = "Hi",
+            message = "Body",
+            attachments = emptyList(),
+        )
+        assertFalse(badUser.isValid)
+        assertNotNull(badUser.emailError)
+
+        val badCustomDomain = ContactUsValidator.validateForm(
+            usernameInput = "alex",
+            domainOption = EmailDomainOption.OTHER,
+            customDomainInput = "localhost",
+            title = "Hi",
+            message = "Body",
+            attachments = emptyList(),
+        )
+        assertFalse(badCustomDomain.isValid)
+        assertNotNull(badCustomDomain.customDomainError)
+    }
+
+    @Test
+    fun contactUs_attachmentRules_enforcesCountSizeFormatsAndMagicBytes() {
+        val validHeaders = mapOf(
+            "photo.jpg" to byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()),
+            "photo.jpeg" to byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE1.toByte()),
+            "shot.png" to byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A),
+            "pic.webp" to "RIFF1234WEBP".toByteArray(),
+            "anim.gif" to "GIF89a1234".toByteArray(),
+            "clip.mp4" to byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()),
+            "clip.mov" to byteArrayOf(0, 0, 0, 0x14, 'q'.code.toByte().let { 'm'.code.toByte() }, 'o'.code.toByte(), 'o'.code.toByte(), 'v'.code.toByte()),
+            "clip.webm" to byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte()),
+            "song.mp3" to "ID3\u0003\u0000".toByteArray(),
+            "note.wav" to "RIFF1234WAVE".toByteArray(),
+            "voice.m4a" to byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()),
+            "tone.aac" to byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50, 0x80.toByte()),
+            "audio.ogg" to "OggS\u0000\u0002".toByteArray(),
+        )
+        validHeaders.forEach { (name, hdr) ->
+            assertNull(
+                "Expected $name to pass",
+                ContactUsValidator.validateAttachmentCandidate(
+                    fileName = name,
+                    mimeType = null,
+                    sizeBytes = 1024L,
+                    headerBytes = hdr,
+                    existingCount = 0,
+                    existingTotalBytes = 0L,
+                )
+            )
+        }
+
+        // Spoofed extension rejected via magic bytes
+        assertNotNull(
+            ContactUsValidator.validateAttachmentCandidate(
+                fileName = "fake.png",
+                mimeType = "image/png",
+                sizeBytes = 512L,
+                headerBytes = "<html>not a png</html>".toByteArray(),
+                existingCount = 0,
+                existingTotalBytes = 0L,
+            )
+        )
+
+        // Unsupported extension rejected
+        assertNotNull(
+            ContactUsValidator.validateAttachmentCandidate(
+                fileName = "doc.pdf",
+                mimeType = "application/pdf",
+                sizeBytes = 512L,
+                headerBytes = "%PDF-1.7".toByteArray(),
+                existingCount = 0,
+                existingTotalBytes = 0L,
+            )
+        )
+
+        // 5-file cap enforced
+        assertNotNull(
+            ContactUsValidator.validateAttachmentCandidate(
+                fileName = "extra.png",
+                mimeType = "image/png",
+                sizeBytes = 512L,
+                headerBytes = validHeaders["shot.png"]!!,
+                existingCount = 5,
+                existingTotalBytes = 1024L,
+            )
+        )
+
+        // 15 MB combined cap enforced
+        assertNull(
+            ContactUsValidator.validateAttachmentCandidate(
+                fileName = "exact.png",
+                mimeType = "image/png",
+                sizeBytes = ContactUsValidator.MAX_TOTAL_ATTACHMENT_BYTES,
+                headerBytes = validHeaders["shot.png"]!!,
+                existingCount = 0,
+                existingTotalBytes = 0L,
+            )
+        )
+        assertNotNull(
+            ContactUsValidator.validateAttachmentCandidate(
+                fileName = "over.png",
+                mimeType = "image/png",
+                sizeBytes = 1L,
+                headerBytes = validHeaders["shot.png"]!!,
+                existingCount = 1,
+                existingTotalBytes = ContactUsValidator.MAX_TOTAL_ATTACHMENT_BYTES,
+            )
+        )
+    }
+
+    @Test
+    fun contactUsRepository_httpPost_handlesSuccessFailureAndRedirect() {
+        val serverSocket = java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))
+        val capturedPayloads = mutableListOf<String>()
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = try {
+                    serverSocket.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    val input = sock.getInputStream().bufferedReader()
+                    val reqLine = input.readLine() ?: continue
+                    var contentLength = 0
+                    while (true) {
+                        val header = input.readLine() ?: break
+                        if (header.isEmpty()) break
+                        if (header.lowercase().startsWith("content-length:")) {
+                            contentLength = header.substringAfter(':').trim().toIntOrNull() ?: 0
+                        }
+                    }
+                    val bodyChars = CharArray(contentLength)
+                    var off = 0
+                    while (off < contentLength) {
+                        val n = input.read(bodyChars, off, contentLength - off)
+                        if (n <= 0) break
+                        off += n
+                    }
+                    if (off > 0) capturedPayloads += String(bodyChars, 0, off)
+
+                    val path = reqLine.split(' ').getOrElse(1) { "/" }
+                    val response = when (path) {
+                        "/exec" -> "HTTP/1.1 302 Found\r\nLocation: /echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        "/echo" -> {
+                            val json = """{"ok":true,"message":"delivered"}"""
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.length}\r\nConnection: close\r\n\r\n$json"
+                        }
+                        else -> {
+                            val json = """{"ok":false,"message":"Quota exceeded"}"""
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.length}\r\nConnection: close\r\n\r\n$json"
+                        }
+                    }
+                    sock.getOutputStream().write(response.toByteArray(Charsets.UTF_8))
+                    sock.getOutputStream().flush()
+                } finally {
+                    runCatching { sock.close() }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val base = "http://127.0.0.1:${serverSocket.localPort}"
+            val payload = com.videodownloader.app.data.repository.ContactUsRepository.buildSubmissionJson(
+                email = "user@gmail.com",
+                confirmedEmail = "user@gmail.com",
+                title = "Bug report",
+                message = "Test body",
+                submissionId = "sub-12345678",
+                appToken = "tok",
+                deviceInfo = "Pixel 7",
+                attachments = emptyList(),
+            )
+            val okRes = com.videodownloader.app.data.repository.ContactUsRepository.postSubmissionJson("$base/exec", payload)
+            assertTrue(okRes is ContactSubmissionResult.Success)
+            assertTrue(capturedPayloads.any { it.contains("sub-12345678") && it.contains("user@gmail.com") })
+
+            val failRes = com.videodownloader.app.data.repository.ContactUsRepository.postSubmissionJson("$base/fail", payload)
+            assertTrue(failRes is ContactSubmissionResult.Failure)
+            assertEquals(
+                ContactUsValidator.FAILURE_MESSAGE,
+                (failRes as ContactSubmissionResult.Failure).userMessage,
+            )
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            runCatching { serverThread.join(1000) }
+        }
+    }
+
+    @Test
+    fun appArchitectureHelper_resolvesVariantNm3u8SupportAndSelectsMatchingApk() {
+        fun asset(name: String) = com.videodownloader.app.data.update.ApkAssetDescriptor(
+            name = name,
+            downloadUrl = "https://github.com/vishwjeetchakrwarti/VidGrab/releases/download/v1.0.1/$name",
+        )
+
+        val partialReleaseAssets = listOf(
+            asset("vidgrab-universal-release-signed.apk"),
+            asset("vidgrab-arm64-v8a-release-signed.apk"),
+            asset("vidgrab-x86_64-release-signed.apk"),
+        )
+        val fullReleaseAssets = partialReleaseAssets + asset("vidgrab-armeabi-v7a-release-signed.apk")
+
+        val uniPhone = com.videodownloader.app.data.update.AppArchitectureHelper.resolveFrom(
+            packagedAbis = setOf("arm64-v8a", "x86_64"),
+            deviceAbis = listOf("arm64-v8a", "armeabi-v7a"),
+        )
+        assertEquals(com.videodownloader.app.data.update.AppBuildVariant.UNIVERSAL, uniPhone.variant)
+        assertTrue(uniPhone.supportsNativeNm3u8)
+        assertEquals(
+            "vidgrab-universal-release-signed.apk",
+            com.videodownloader.app.data.update.AppArchitectureHelper.selectApkAssetDescriptorForVariant(uniPhone, partialReleaseAssets)?.name,
+        )
+
+        val uniEmulator = com.videodownloader.app.data.update.AppArchitectureHelper.resolveFrom(
+            packagedAbis = setOf("arm64-v8a", "x86_64"),
+            deviceAbis = listOf("x86_64", "arm64-v8a"),
+        )
+        assertEquals(com.videodownloader.app.data.update.AppBuildVariant.UNIVERSAL, uniEmulator.variant)
+        assertFalse(uniEmulator.supportsNativeNm3u8)
+
+        val arm64Info = com.videodownloader.app.data.update.AppArchitectureHelper.resolveFrom(
+            packagedAbis = setOf("arm64-v8a"),
+            deviceAbis = listOf("arm64-v8a"),
+        )
+        assertEquals(com.videodownloader.app.data.update.AppBuildVariant.ARM64_V8A, arm64Info.variant)
+        assertTrue(arm64Info.supportsNativeNm3u8)
+        assertEquals(
+            "vidgrab-arm64-v8a-release-signed.apk",
+            com.videodownloader.app.data.update.AppArchitectureHelper.selectApkAssetDescriptorForVariant(arm64Info, partialReleaseAssets)?.name,
+        )
+
+        val x86Info = com.videodownloader.app.data.update.AppArchitectureHelper.resolveFrom(
+            packagedAbis = setOf("x86_64"),
+            deviceAbis = listOf("x86_64"),
+        )
+        assertEquals(com.videodownloader.app.data.update.AppBuildVariant.X86_64, x86Info.variant)
+        assertFalse(x86Info.supportsNativeNm3u8)
+        assertEquals(
+            "vidgrab-x86_64-release-signed.apk",
+            com.videodownloader.app.data.update.AppArchitectureHelper.selectApkAssetDescriptorForVariant(x86Info, partialReleaseAssets)?.name,
+        )
+
+        val v7aInfo = com.videodownloader.app.data.update.AppArchitectureHelper.resolveFrom(
+            packagedAbis = setOf("armeabi-v7a"),
+            deviceAbis = listOf("arm64-v8a", "armeabi-v7a"),
+        )
+        assertEquals(com.videodownloader.app.data.update.AppBuildVariant.ARMEABI_V7A, v7aInfo.variant)
+        assertFalse(v7aInfo.supportsNativeNm3u8)
+        assertNull(
+            com.videodownloader.app.data.update.AppArchitectureHelper.selectApkAssetDescriptorForVariant(v7aInfo, partialReleaseAssets),
+        )
+        assertEquals(
+            "vidgrab-armeabi-v7a-release-signed.apk",
+            com.videodownloader.app.data.update.AppArchitectureHelper.selectApkAssetDescriptorForVariant(v7aInfo, fullReleaseAssets)?.name,
+        )
     }
 }
