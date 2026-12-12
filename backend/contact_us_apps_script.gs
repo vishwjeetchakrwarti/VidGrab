@@ -4,8 +4,9 @@
  * Deployment steps (free Gmail account):
  * 1. Open https://script.google.com and create a new project named "VidGrab Contact Us".
  * 2. Paste this entire file into Code.gs and save.
- * 3. (Recommended abuse protection) In Project Settings -> Script properties, add:
- *      - Key: CONTACT_US_APP_TOKEN   Value: <random-long-secret-string>
+ * 3. In Project Settings -> Script properties, add:
+ *      - Key: RECIPIENT_EMAIL        Value: <your-receiving-gmail-address>
+ *      - Key: CONTACT_US_APP_TOKEN   Value: <random-long-secret-string> (optional abuse protection)
  *    and put the matching token & deployed Web App URL into local.properties:
  *      CONTACT_US_ENDPOINT_URL=https://script.google.com/macros/s/<DEPLOY_ID>/exec
  *      CONTACT_US_APP_TOKEN=<same-secret-string>
@@ -14,8 +15,6 @@
  *      - Who has access: Anyone
  * 5. Authorize Gmail send permissions on first deployment and copy the Web app URL.
  */
-
-const RECIPIENT_EMAIL = "vishwjeetchakrwarti@gmail.com";
 
 const MAX_ATTACHMENTS = 5;
 const MAX_TOTAL_ATTACHMENT_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -58,8 +57,13 @@ function doPost(e) {
       return jsonResponse(false, "Malformed JSON payload.");
     }
 
-    // 1. Optional shared token abuse protection (set CONTACT_US_APP_TOKEN in Script Properties)
-    const configuredToken = PropertiesService.getScriptProperties().getProperty("CONTACT_US_APP_TOKEN");
+    // 1. Load private Script Properties (receiving email & optional shared client token)
+    const scriptProps = PropertiesService.getScriptProperties();
+    const recipientEmail = String(scriptProps.getProperty("RECIPIENT_EMAIL") || "").trim();
+    if (!isValidEmail(recipientEmail)) {
+      return jsonResponse(false, "Recipient email not configured in Script properties.");
+    }
+    const configuredToken = scriptProps.getProperty("CONTACT_US_APP_TOKEN");
     if (configuredToken && String(payload.appToken || "") !== configuredToken) {
       return jsonResponse(false, "Unauthorized client token.");
     }
@@ -172,7 +176,7 @@ function doPost(e) {
       message + "\n";
 
     MailApp.sendEmail({
-      to: RECIPIENT_EMAIL,
+      to: recipientEmail,
       replyTo: email,
       subject: subjectLine,
       body: bodyText,
