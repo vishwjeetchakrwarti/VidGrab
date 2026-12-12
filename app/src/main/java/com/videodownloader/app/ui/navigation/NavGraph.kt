@@ -11,6 +11,7 @@ sealed class Screen(val route: String) {
     object Detected : Screen("detected")
     object Settings : Screen("settings")
     object Updates : Screen("updates")
+    object ContactUs : Screen("contact_us")
     object SponsorBlock : Screen("sponsorblock")
     object SponsorBlockMoreOptions : Screen("sponsorblock_more")
     object PlaylistFetchResults : Screen("playlist_fetch_results/{sessionId}") {
