@@ -1,9 +1,46 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
 }
+
+val keystorePropertiesFile = rootProject.file("../../credential/keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+val targetAbisProp = project.findProperty("targetAbis")
+    ?.toString()
+    ?.split(',')
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    .orEmpty()
+val buildAbiSplits = targetAbisProp.isEmpty() && (
+    gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true) && !it.contains("bundle", ignoreCase = true)
+    } || project.findProperty("enableAbiSplits")?.toString()?.toBoolean() == true
+)
+val buildArmV7Only = project.findProperty("includeArmV7")?.toString()?.toBoolean() == true
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+val contactUsEndpoint = (
+    project.findProperty("CONTACT_US_ENDPOINT_URL")?.toString()
+        ?: localProps.getProperty("CONTACT_US_ENDPOINT_URL")
+        ?: ""
+    ).trim().replace("\\", "\\\\").replace("\"", "\\\"")
+val contactUsToken = (
+    project.findProperty("CONTACT_US_APP_TOKEN")?.toString()
+        ?: localProps.getProperty("CONTACT_US_APP_TOKEN")
+        ?: ""
+    ).trim().replace("\\", "\\\\").replace("\"", "\\\"")
 
 android {
     namespace = "com.videodownloader.app"
@@ -16,19 +53,61 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Ship arm64-v8a (full binary suite for real devices) and x86_64 (native yt-dlp/ffmpeg on emulators).
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        buildConfigField("String", "CONTACT_US_ENDPOINT_URL", "\"$contactUsEndpoint\"")
+        buildConfigField("String", "CONTACT_US_APP_TOKEN", "\"$contactUsToken\"")
+
+        if (targetAbisProp.isNotEmpty()) {
+            ndk { abiFilters += targetAbisProp }
+        } else if (!buildAbiSplits) {
+            // Ship arm64-v8a (full binary suite for real devices) and x86_64 (native yt-dlp/ffmpeg on emulators).
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
         vectorDrawables { useSupportLibrary = true }
+    }
+
+    signingConfigs {
+        create("release") {
+            val sf = keystoreProperties.getProperty("storeFile")
+            if (!sf.isNullOrBlank()) {
+                val ksFile = rootProject.file("../../credential/$sf")
+                if (ksFile.exists()) {
+                    storeFile = ksFile
+                    storePassword = keystoreProperties.getProperty("storePassword")
+                    keyAlias = keystoreProperties.getProperty("keyAlias")
+                    keyPassword = keystoreProperties.getProperty("keyPassword")
+                    enableV1Signing = true
+                    enableV2Signing = true
+                }
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfigs.findByName("release")?.takeIf { it.storeFile != null }?.let {
+                signingConfig = it
+            }
         }
         debug {
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
+        }
+    }
+
+    if (buildAbiSplits) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                if (buildArmV7Only) {
+                    include("armeabi-v7a")
+                } else {
+                    include("arm64-v8a", "x86_64")
+                }
+                isUniversalApk = false
+            }
         }
     }
 
@@ -40,7 +119,10 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
 
     packaging {
@@ -48,7 +130,12 @@ android {
                     excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF" }
         // N_m3u8DL-RE ships as a native executable placed under jniLibs so the APK
         // installer extracts it with the exec bit set. See data/engine/N_m3u8dlEngine.kt.
-        jniLibs { useLegacyPackaging = true }
+        jniLibs {
+            useLegacyPackaging = true
+            if (buildArmV7Only || (targetAbisProp.isNotEmpty() && !targetAbisProp.contains("arm64-v8a"))) {
+                excludes += "**/libnm3u8dlre.so"
+            }
+        }
     }
 }
 

@@ -13,3 +13,16 @@
 # NewPipe Extractor internals.
 -keep class org.schabi.newpipe.extractor.** { *; }
 -dontwarn org.schabi.newpipe.extractor.**
+
+# Optional desktop JVM references used inside Rhino / NewPipeExtractor.
+-dontwarn java.beans.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
+
+# Ensure Kotlin Serialization serializers survive R8 minification.
+-keepattributes *Annotation*, InnerClasses
+-keepclassmembers class kotlinx.serialization.json.** { *; }
+-keep,includedescriptorclasses class com.videodownloader.app.**$$serializer { *; }
+-keepclassmembers class com.videodownloader.app.** {
+    *** Companion;
+}
