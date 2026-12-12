@@ -35,6 +35,7 @@ import com.videodownloader.app.data.model.MIN_PARALLEL_DOWNLOADS
 import com.videodownloader.app.data.model.MIN_THREAD_COUNT
 import com.videodownloader.app.data.model.SearchEngine
 import com.videodownloader.app.data.model.SponsorBlockMode
+import com.videodownloader.app.data.update.UpdateManager
 import com.videodownloader.app.ui.components.GradientButton
 import com.videodownloader.app.ui.components.PillChip
 import com.videodownloader.app.ui.theme.LocalChipPalette
@@ -46,6 +47,8 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     onOpenUpdates: () -> Unit,
     onOpenSponsorBlock: () -> Unit = {},
+    onOpenContactUs: () -> Unit = {},
+    onOpenUrl: (String) -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     viewModel: SettingsViewModel = viewModel(),
 ) {
@@ -57,7 +60,6 @@ fun SettingsScreen(
 
     var showSearchDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
-    var showContactSheet by remember { mutableStateOf(false) }
     var showAboutScreen by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
 
@@ -112,6 +114,10 @@ fun SettingsScreen(
             ) {
                 SettingsCard {
                     VersionRow("VidGrab", about.appVersion)
+                    if (about.appArchitecture.isNotBlank()) {
+                        SettingsDivider()
+                        VersionRow("Architecture", about.appArchitecture)
+                    }
                     SettingsDivider()
                     VersionRow("yt-dlp", about.ytDlpVersion)
                     SettingsDivider()
@@ -122,6 +128,13 @@ fun SettingsScreen(
                     VersionRow("FFmpeg build", about.ffmpegVersion)
                     SettingsDivider()
                     VersionRow("WebView", about.webViewVersion)
+                    SettingsDivider()
+                    NavigationRow(
+                        icon = Icons.Rounded.Public,
+                        title = "GitHub repository",
+                        subtitle = UpdateManager.VIDGRAB_GITHUB_REPO,
+                        onClick = { onOpenUrl(UpdateManager.VIDGRAB_GITHUB_URL) },
+                    )
                     SettingsDivider()
                     NavigationRow(
                         icon = Icons.Rounded.Description,
@@ -466,7 +479,7 @@ fun SettingsScreen(
                     icon = Icons.Rounded.MailOutline,
                     title = "Contact Us",
                     subtitle = "Send feedback or report an issue",
-                    onClick = { showContactSheet = true },
+                    onClick = onOpenContactUs,
                 )
 
                 SettingsDivider()
@@ -544,55 +557,6 @@ fun SettingsScreen(
                 TextButton(onClick = { showClearConfirm = false }) { Text("Cancel") }
             },
         )
-    }
-
-    if (showContactSheet) {
-        var message by remember { mutableStateOf("") }
-        ModalBottomSheet(onDismissRequest = { showContactSheet = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Contact Us",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                OutlinedTextField(
-                    value = message,
-                    onValueChange = { message = it },
-                    placeholder = { Text("Describe your issue or feedback...") },
-                    minLines = 6,
-                    maxLines = 10,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                )
-                Text(
-                    text = "App version, Android version and device model are added automatically.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                GradientButton(
-                    text = "Send",
-                    enabled = message.isNotBlank(),
-                    onClick = {
-                        val fullBody = viewModel.buildSupportBody(message)
-                        showContactSheet = false
-                        val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
-                            data = Uri.parse("mailto:support@vidgrab.app")
-                            putExtra(Intent.EXTRA_SUBJECT, "VidGrab Feedback (v${about.appVersion})")
-                            putExtra(Intent.EXTRA_TEXT, fullBody)
-                        }
-                        runCatching { context.startActivity(mailIntent) }
-                    },
-                    height = 50.dp,
-                )
-                Spacer(Modifier.height(14.dp))
-            }
-        }
     }
 
     if (showLicensesDialog) {

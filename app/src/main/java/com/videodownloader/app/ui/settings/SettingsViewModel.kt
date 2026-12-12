@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 
 data class AboutVersions(
     val appVersion: String = "1.0.0",
+    val appArchitecture: String = "",
     val ytDlpVersion: String = "-",
     val newPipeVersion: String = "-",
     val nm3u8Version: String = "-",
@@ -55,14 +56,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }.getOrDefault("1.0.0")
             val ytDlpVer = runCatching { YoutubeDL.getInstance().version(app) }
                 .getOrNull()?.takeIf { it.isNotBlank() } ?: bundled.ytdlpLibrary
+            val archInfo = com.videodownloader.app.data.update.AppArchitectureHelper.inspectInstalledArchitecture(app)
             val newPipeVer = EngineBootstrap.getInstalledVersion(app, "newpipe")
-            val nm3u8Ver = EngineBootstrap.getInstalledVersion(app, "nm3u8dl_re")
+            val nm3u8Ver = if (!archInfo.supportsNativeNm3u8) {
+                "Built-in Kotlin (no native ${archInfo.runtimeAbiLabel})"
+            } else {
+                EngineBootstrap.getInstalledVersion(app, "nm3u8dl_re")
+            }
             val webViewVer = runCatching {
                 WebViewCompat.getCurrentWebViewPackage(app)?.versionName
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: "System"
 
             _aboutVersions.value = AboutVersions(
                 appVersion = appVer,
+                appArchitecture = archInfo.variantDescription,
                 ytDlpVersion = ytDlpVer,
                 newPipeVersion = newPipeVer,
                 nm3u8Version = nm3u8Ver,

@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
@@ -45,6 +46,7 @@ import java.util.*
 @Composable
 fun UpdatesScreen(
     onBack: () -> Unit,
+    onOpenGitHub: (String) -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     viewModel: UpdatesViewModel = viewModel(),
 ) {
@@ -191,6 +193,7 @@ fun UpdatesScreen(
                             SectionHeader("Engines")
                             ComponentsCard(
                                 rows = engineRows,
+                                archInfo = state.architectureInfo,
                                 onUpdate = { viewModel.updateComponent(it) },
                                 onCancel = { viewModel.cancelDownload(it) },
                                 onInstallApp = ::triggerAppInstall,
@@ -204,10 +207,15 @@ fun UpdatesScreen(
                             SectionHeader("App")
                             ComponentsCard(
                                 rows = appRows,
+                                archInfo = state.architectureInfo,
                                 onUpdate = { viewModel.updateComponent(it) },
                                 onCancel = { viewModel.cancelDownload(it) },
                                 onInstallApp = ::triggerAppInstall,
                                 onOpenNotes = { notesTarget = it },
+                            )
+                            ArchitectureInfoCard(
+                                archInfo = state.architectureInfo,
+                                onOpenGitHub = { onOpenGitHub(UpdateManager.VIDGRAB_RELEASES_URL) },
                             )
                         }
                     }
@@ -215,6 +223,7 @@ fun UpdatesScreen(
                     SectionHeader("Engines")
                     ComponentsCard(
                         rows = engineRows,
+                        archInfo = state.architectureInfo,
                         onUpdate = { viewModel.updateComponent(it) },
                         onCancel = { viewModel.cancelDownload(it) },
                         onInstallApp = ::triggerAppInstall,
@@ -224,10 +233,15 @@ fun UpdatesScreen(
                     SectionHeader("App")
                     ComponentsCard(
                         rows = appRows,
+                        archInfo = state.architectureInfo,
                         onUpdate = { viewModel.updateComponent(it) },
                         onCancel = { viewModel.cancelDownload(it) },
                         onInstallApp = ::triggerAppInstall,
                         onOpenNotes = { notesTarget = it },
+                    )
+                    ArchitectureInfoCard(
+                        archInfo = state.architectureInfo,
+                        onOpenGitHub = { onOpenGitHub(UpdateManager.VIDGRAB_RELEASES_URL) },
                     )
                 }
 
@@ -534,6 +548,7 @@ private fun SummaryCard(
 @Composable
 private fun ComponentsCard(
     rows: List<ComponentUiState>,
+    archInfo: InstalledArchitectureInfo?,
     onUpdate: (ComponentId) -> Unit,
     onCancel: (ComponentId) -> Unit,
     onInstallApp: () -> Unit,
@@ -549,6 +564,7 @@ private fun ComponentsCard(
             rows.forEachIndexed { index, row ->
                 ComponentRow(
                     row = row,
+                    archInfo = archInfo,
                     onUpdate = { onUpdate(row.component) },
                     onCancel = { onCancel(row.component) },
                     onInstallApp = onInstallApp,
@@ -571,8 +587,65 @@ private fun ComponentsCard(
 }
 
 @Composable
+private fun ArchitectureInfoCard(
+    archInfo: InstalledArchitectureInfo?,
+    onOpenGitHub: () -> Unit,
+) {
+    val variantText = archInfo?.variantDescription ?: "Detecting..."
+    val deviceAbisText = archInfo?.deviceAbisLabel ?: "-"
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Build architecture: $variantText",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Device supported ABIs: $deviceAbisText",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenGitHub)
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "GitHub releases: ${UpdateManager.VIDGRAB_GITHUB_REPO}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ComponentRow(
     row: ComponentUiState,
+    archInfo: InstalledArchitectureInfo?,
     onUpdate: () -> Unit,
     onCancel: () -> Unit,
     onInstallApp: () -> Unit,
@@ -580,6 +653,7 @@ private fun ComponentRow(
 ) {
     val chips = LocalChipPalette.current
     val hasNotes = !row.candidate?.releaseNotes.isNullOrBlank()
+    val archShort = archInfo?.variant?.shortLabel ?: "device ABI"
 
     Column(
         modifier = Modifier
@@ -599,10 +673,23 @@ private fun ComponentRow(
                 )
                 Spacer(Modifier.height(2.dp))
                 val statusLine = when (row.stage) {
-                    RowStage.INSTALLED -> "Installed ${row.installedVersion}"
+                    RowStage.INSTALLED -> if (row.component.isApp) {
+                        "Installed ${row.installedVersion} · $archShort"
+                    } else {
+                        "Installed ${row.installedVersion}"
+                    }
                     RowStage.CHECKING -> "Checking..."
-                    RowStage.UP_TO_DATE -> "Latest ${row.installedVersion}"
-                    RowStage.UPDATE_AVAILABLE -> "${row.installedVersion} → ${row.candidate?.versionName ?: ""}"
+                    RowStage.UP_TO_DATE -> when {
+                        row.component.isApp && row.missingArchAsset ->
+                            "Installed ${row.installedVersion} · no $archShort APK in ${row.candidate?.versionName ?: "latest"}"
+                        row.component.isApp -> "Latest ${row.installedVersion} · $archShort"
+                        else -> "Latest ${row.installedVersion}"
+                    }
+                    RowStage.UPDATE_AVAILABLE -> if (row.component.isApp) {
+                        "${row.installedVersion} → ${row.candidate?.versionName ?: ""} ($archShort)"
+                    } else {
+                        "${row.installedVersion} → ${row.candidate?.versionName ?: ""}"
+                    }
                     RowStage.DOWNLOADING -> {
                         val dl = formatBytes(row.downloadedBytes)
                         val tot = row.totalBytes?.let { " / ${formatBytes(it)}" }.orEmpty()
@@ -611,8 +698,9 @@ private fun ComponentRow(
                     RowStage.PAUSED -> "Paused · ${row.progressPercent}%"
                     RowStage.VERIFYING -> if (row.component.isApp) "Verifying package..." else "Verifying..."
                     RowStage.BUNDLED_ONLY -> "This device restricts downloaded binaries"
+                    RowStage.BUILTIN_ONLY -> "Kotlin HLS/DASH engine (${archInfo?.runtimeAbiLabel ?: archShort})"
                     RowStage.STAGED -> "${row.stagedVersion ?: ""} ready to apply"
-                    RowStage.READY_TO_INSTALL -> "VidGrab ${row.candidate?.versionName ?: ""} ready"
+                    RowStage.READY_TO_INSTALL -> "VidGrab ${row.candidate?.versionName ?: ""} ready ($archShort)"
                     RowStage.INSTALLING -> "Installing..."
                     RowStage.FAILED -> row.errorMessage ?: "Couldn't download"
                 }
@@ -647,6 +735,13 @@ private fun ComponentRow(
                         text = "Bundled only",
                         backgroundColor = chips.warningFill,
                         contentColor = chips.warningText,
+                    )
+                }
+                RowStage.BUILTIN_ONLY -> {
+                    PillChip(
+                        text = "Built-in",
+                        backgroundColor = chips.neutralFill,
+                        contentColor = chips.neutralText,
                     )
                 }
                 RowStage.STAGED -> {
