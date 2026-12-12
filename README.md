@@ -282,7 +282,7 @@ VidGrab does **not** request `MANAGE_EXTERNAL_STORAGE`, `READ_MEDIA_*` or `READ_
 ## In-App Contact Us Backend
 
 1. Open [script.google.com](https://script.google.com) under your receiving Gmail account and paste [`backend/contact_us_apps_script.gs`](backend/contact_us_apps_script.gs).
-2. In **Project Settings → Script properties**, optionally set `CONTACT_US_APP_TOKEN` to a shared random secret.
+2. In **Project Settings → Script properties**, add `RECIPIENT_EMAIL` (your receiving Gmail address) and optionally `CONTACT_US_APP_TOKEN` (shared secret).
 3. Deploy as **Web app** (**Execute as: Me**, **Who has access: Anyone**).
 4. Add `CONTACT_US_ENDPOINT_URL` and `CONTACT_US_APP_TOKEN` to your local gitignored `local.properties` before building release APKs.
 
