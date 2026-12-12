@@ -2,16 +2,16 @@
 
 **A multi-source Android video downloader with a built-in video-sniffing browser.**
 
-Paste a link, share one from any app, or browse inside VidGrab and let it find the videos for you. Downloads run through one pipeline backed by NewPipe Extractor, yt-dlp, N\_m3u8DL-RE and FFmpeg.
+Paste a link, share one from any app, or browse inside VidGrab and let it find the videos for you. Downloads run through one pipeline backed by NewPipe Extractor, yt-dlp, N_m3u8DL-RE and FFmpeg.
 
-!\[Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?logo=android\&logoColor=white)
-!\[Kotlin](https://img.shields.io/badge/Kotlin-1.9.24-7F52FF?logo=kotlin\&logoColor=white)
-!\[Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose\&logoColor=white)
-!\[minSdk](https://img.shields.io/badge/minSdk-26-blue)
-!\[targetSdk](https://img.shields.io/badge/targetSdk-34-blue)
-!\[License](https://img.shields.io/badge/license-GPL--3.0-green)
+![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-1.9.24-7F52FF?logo=kotlin&logoColor=white)
+![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?logo=jetpackcompose&logoColor=white)
+![minSdk](https://img.shields.io/badge/minSdk-26-blue)
+![targetSdk](https://img.shields.io/badge/targetSdk-34-blue)
+![License](https://img.shields.io/badge/license-GPL--3.0-green)
 
-\---
+---
 
 ## Table of Contents
 
@@ -23,24 +23,24 @@ Paste a link, share one from any app, or browse inside VidGrab and let it find t
 * [Project Structure](#project-structure)
 * [Permissions](#permissions)
 * [Self-Update System](#self-update-system)
+* [In-App Contact Us Backend](#in-app-contact-us-backend)
 * [Testing](#testing)
-* [Documentation](#documentation)
 * [Distribution](#distribution)
 * [Out of Scope](#out-of-scope)
 * [Licenses and Credits](#licenses-and-credits)
 * [Disclaimer](#disclaimer)
 
-\---
+---
 
 ## Features
 
 ### Three ways to start a download
 
-|Method|What happens|
-|-|-|
-|**Paste**|Paste a URL on Home and tap **Fetch**. An expandable **Advanced Options** card accepts Origin, Referer, User-Agent, Cookie and custom headers.|
-|**Share**|Share a link from any app. A **Quick Download** sheet opens at once. If no stream is found, it offers **Open in Internal Browser**.|
-|**Browse**|Open the in-app browser. A small download icon with a count lists every video found on the page, one row per video.|
+| Method | What happens |
+| - | - |
+| **Paste** | Paste a URL on Home and tap **Fetch**. An expandable **Advanced Options** card accepts Origin, Referer, User-Agent, Cookie and custom headers. |
+| **Share** | Share a link from any app. A **Quick Download** sheet opens at once. If no stream is found, it offers **Open in Internal Browser**. |
+| **Browse** | Open the in-app browser. A small download icon with a count lists every video found on the page, one row per video. |
 
 ### Downloading
 
@@ -77,6 +77,13 @@ Paste a link, share one from any app, or browse inside VidGrab and let it find t
 * Per-video override on the Fetch Results screen, even when the global toggle is off.
 * Segment data is fetched in parallel with the download and applied locally with FFmpeg.
 
+### In-app Contact Us
+
+* **Split email input** (username + `@` + domain dropdown with `gmail.com`, `outlook.com`, `yahoo.com`, and `Other` custom domain input).
+* **Confirmed email address** auto-generated as a read-only field with strict format validation.
+* **Title**, **Message**, and optional **Attachments** (no extra input box): up to **5 files** and **15 MB combined** across `JPG, JPEG, PNG, WEBP, GIF, MP4, MOV, WEBM, MP3, WAV, M4A, AAC, OGG`.
+* Client-side and server-side validation of file count, total size, extension, MIME type, and file header magic bytes, keeping entered data intact if submission fails.
+
 ### Storage and notifications
 
 * Files are staged privately, then published to `MediaStore.Downloads` (Android 10+), the public `Download/VidGrab` folder (Android 8-9), or a folder you choose via SAF.
@@ -88,21 +95,21 @@ Paste a link, share one from any app, or browse inside VidGrab and let it find t
 * Light theme by default with a manual **Dark** toggle in Settings.
 * Lavender-indigo Material 3 palette with tabular numerals for speeds, sizes and counts.
 
-\---
+---
 
 ## How It Works
 
 ```text
 Entry points
 ├── Home (paste URL + Advanced Options)
-├── ShareReceiverActivity (ACTION\_SEND -> Quick Download or Playlist)
+├── ShareReceiverActivity (ACTION_SEND -> Quick Download or Playlist)
 └── In-app browser / MediaDetector (Detected tab)
         │
         ▼
 Routing
-├── Playlist URL (not .m3u8/.mpd) ──► PlaylistEngine (yt-dlp, N\_m3u8DL-RE)
+├── Playlist URL (not .m3u8/.mpd) ──► PlaylistEngine (yt-dlp, N_m3u8DL-RE)
 └── Single URL ─────────────────────► DownloadRouter
-                                        ├── .m3u8 / .mpd ──► N\_m3u8DL-RE ──(fail)──► yt-dlp
+                                        ├── .m3u8 / .mpd ──► N_m3u8DL-RE ──(fail)──► yt-dlp
                                         ├── NewPipe site ──► NewPipe Extractor ─(fail)──► yt-dlp
                                         └── Other sites  ──► yt-dlp (up to 2 retries with backoff)
         │
@@ -121,36 +128,36 @@ DownloadForegroundService (parallel slots 1-8)
 
 Transient failures (timeouts, DNS errors, HTTP 429/5xx) are retried at most twice. Permanent failures (private, geo-blocked, removed, DRM-protected) stop immediately and show the engine's own message with **Retry** and **Check for updates** actions.
 
-\---
+---
 
 ## Download Engines
 
-|Engine|Used for|Notes|
-|-|-|-|
-|**NewPipe Extractor** `v0.27.0`|YouTube, SoundCloud, Bandcamp, PeerTube, media.ccc.de|Fast extraction plus a dedicated HTTP/1.1 multi-slice downloader. Skipped when a Cookie or Authorization header is present.|
-|**yt-dlp** (`youtubedl-android` `0.18.1`)|All other sites, playlists, fallback downloads|Runs with `-N` threads. Multi-audio merges to MKV.|
-|**N\_m3u8DL-RE** `v0.6.0-beta`|HLS (`.m3u8`) and DASH (`.mpd`)|Bundled Android arm64 binary with a pure-Kotlin manifest parser and downloader fallback.|
-|**FFmpeg** `9.0`|Remux, mux, SponsorBlock trim and chapters|Bundled `libffmpeg.so`. Stream copy only.|
+| Engine | Used for | Notes |
+| - | - | - |
+| **NewPipe Extractor** `v0.27.0` | YouTube, SoundCloud, Bandcamp, PeerTube, media.ccc.de | Fast extraction plus a dedicated HTTP/1.1 multi-slice downloader. Skipped when a Cookie or Authorization header is present. |
+| **yt-dlp** (`youtubedl-android` `0.18.1`) | All other sites, playlists, fallback downloads | Runs with `-N` threads. Multi-audio merges to MKV. |
+| **N_m3u8DL-RE** `v0.6.0-beta` | HLS (`.m3u8`) and DASH (`.mpd`) | Native `arm64-v8a` binary (`libnm3u8dlre.so`) on ARMv8 builds; pure-Kotlin HLS/DASH manifest parser and downloader automatically used on `armeabi-v7a` and `x86_64`. |
+| **FFmpeg** `9.0` | Remux, mux, SponsorBlock trim and chapters | Bundled `libffmpeg.so`. Stream copy only. |
 
-\---
+---
 
 ## Tech Stack
 
-|Area|Technology|
-|-|-|
-|Language|Kotlin `1.9.24`|
-|UI|Jetpack Compose (BOM `2024.06.00`), Material 3|
-|Build|Android Gradle Plugin `8.5.2`, KSP|
-|Persistence|Room `2.6.1`, DataStore `1.1.1`|
-|Networking|OkHttp `4.12.0`|
-|Images|Coil `2.6.0`|
-|Browser|System WebView via `androidx.webkit` `1.11.0`|
-|Security|Android Keystore AES-GCM (captured headers), `security-crypto`|
-|Background|Foreground service (`dataSync`), WorkManager `2.9.1`|
-|SDK|`minSdk 26` · `targetSdk 34` · `compileSdk 34`|
-|ABIs|`arm64-v8a`, `x86\_64`|
+| Area | Technology |
+| - | - |
+| Language | Kotlin `1.9.24` |
+| UI | Jetpack Compose (BOM `2024.06.00`), Material 3 |
+| Build | Android Gradle Plugin `8.5.2`, KSP |
+| Persistence | Room `2.6.1`, DataStore `1.1.1` |
+| Networking | OkHttp `4.12.0`, `kotlinx-serialization-json` `1.6.3` |
+| Images | Coil `2.6.0` |
+| Browser | System WebView via `androidx.webkit` `1.11.0` |
+| Security | Android Keystore AES-GCM (captured headers), `security-crypto` |
+| Background | Foreground service (`dataSync`), WorkManager `2.9.1` |
+| SDK | `minSdk 26` · `targetSdk 34` · `compileSdk 34` |
+| ABIs | `universal` (`arm64-v8a` + `x86_64`), `arm64-v8a`, `x86_64`, `armeabi-v7a` |
 
-\---
+---
 
 ## Getting Started
 
@@ -165,133 +172,145 @@ Transient failures (timeouts, DNS errors, HTTP 429/5xx) are retried at most twic
 
 1. **Clone the repository**
 
-```bash
-   git clone https://github.com/<your-username>/vidgrab.git
-   cd vidgrab
+   ```bash
+   git clone https://github.com/vishwjeetchakrwarti/VidGrab.git
+   cd VidGrab
    ```
 
-2. **Fetch the native binaries.** This downloads the N\_m3u8DL-RE and FFmpeg arm64 binaries into `app/src/main/jniLibs/arm64-v8a/` and writes `app/src/main/assets/engines.json`.
+2. **Fetch the native binaries.** This downloads the N_m3u8DL-RE and FFmpeg binaries and writes `app/src/main/assets/engines.json`.
 
-```powershell
-   ./scripts/download\_binaries.ps1
+   ```powershell
+   ./scripts/download_binaries.ps1
    ```
 
-3. **Point Gradle at your SDK.** Android Studio creates `local.properties` automatically. Otherwise add:
+3. **Configure `local.properties`** (Android Studio sets `sdk.dir` automatically; optionally add your Contact Us Google Apps Script Web App URL & token):
 
-```properties
+   ```properties
    sdk.dir=/path/to/Android/sdk
+   CONTACT_US_ENDPOINT_URL=https://script.google.com/macros/s/<DEPLOY_ID>/exec
+   CONTACT_US_APP_TOKEN=<optional-shared-secret>
    ```
 
-4. **Build and install a debug APK**
+4. **Build and install**
 
-```bash
+   ```bash
+   # Debug APK
    ./gradlew installDebug
+
+   # Architecture-specific release builds (PowerShell on Windows uses .\gradlew.bat)
+   ./gradlew assembleRelease -PtargetAbis="arm64-v8a,x86_64"   # Universal APK
+   ./gradlew assembleRelease                                  # arm64-v8a & x86_64 split APKs
+   ./gradlew assembleRelease -PtargetAbis="armeabi-v7a"       # armeabi-v7a APK (excludes libnm3u8dlre.so)
    ```
 
-   On Windows, use `gradlew.bat installDebug`.
+> **APK size:** `universal` builds bundle native Python/yt-dlp and FFmpeg libraries for both `arm64-v8a` and `x86_64` (~112 MB signed release). Single-ABI builds are ~50-62 MB.
 
-> \*\*APK size:\*\* universal debug builds are around 150 MB because they include native Python and FFmpeg libraries for both ABIs. Use per-ABI splits or an arm64-only build to shrink release APKs substantially.
+> **Android 15:** the download service has a 6-hour limit per 24 hours. When it is reached, downloads pause and a notification explains why.
 
-> \*\*Android 15:\*\* the download service has a 6-hour limit per 24 hours. When it is reached, downloads pause and a notification explains why.
-
-\---
+---
 
 ## Project Structure
 
 ```text
-VideoDownloader/
-├── build.gradle.kts            # Root plugin declarations
-├── settings.gradle.kts         # Repositories (Google, Maven Central, JitPack) and :app
+VidGrab/
+├── build.gradle.kts                 # Root plugin declarations
+├── settings.gradle.kts              # Repositories (Google, Maven Central, JitPack) and :app
+├── backend/
+│   └── contact_us_apps_script.gs    # Google Apps Script Gmail Web App backend for Contact Us
 ├── scripts/
-│   └── download\_binaries.ps1   # Fetches N\_m3u8DL-RE and FFmpeg binaries, writes engines.json
+│   └── download_binaries.ps1        # Fetches N_m3u8DL-RE and FFmpeg binaries, writes engines.json
 └── app/
+    ├── build.gradle.kts             # SDK config, ABI splits, BuildConfig fields, release signing
+    ├── proguard-rules.pro           # R8 keep rules
     └── src/
         ├── main/
-        │   ├── assets/         # engines.json, detect\_hook.js, detect\_policy.json, adblock/
-        │   ├── jniLibs/        # Bundled native binaries
+        │   ├── assets/              # engines.json, detect_hook.js, detect_policy.json, adblock/
+        │   ├── jniLibs/             # Bundled native binaries (arm64-v8a libnm3u8dlre.so)
         │   └── java/com/videodownloader/app/
         │       ├── data/
-        │       │   ├── engine/         # DownloadRouter, NewPipe, yt-dlp, N\_m3u8DL-RE, FFmpeg, Playlist, SponsorBlock
-        │       │   ├── browser/        # Tabs, media detector, ad blocker, header encryption
-        │       │   ├── model/          # Settings, downloads, playlists, streams, SponsorBlock models
-        │       │   ├── local/          # Room database
-        │       │   ├── repository/     # Download and settings repositories
-        │       │   ├── storage/        # Staging and MediaStore / SAF publishing
-        │       │   ├── notification/   # Channels, notifications, action receiver
-        │       │   └── update/         # Bootstrap, UpdateManager, install receivers
-        │       ├── service/            # DownloadForegroundService
-        │       └── ui/                 # Compose screens: home, fetchresults, quickpopup, detected,
-        │                               #   downloadmanager, playlist, browser, settings, theme, navigation
-        └── test/                       # JVM unit tests
+        │       │   ├── engine/      # DownloadRouter, NewPipe, yt-dlp, N_m3u8DL-RE, FFmpeg, Playlist, SponsorBlock
+        │       │   ├── browser/     # Tabs, media detector, ad blocker, header encryption
+        │       │   ├── model/       # Settings, downloads, playlists, streams, SponsorBlock, ContactUs models
+        │       │   ├── local/       # Room database
+        │       │   ├── repository/  # Download, settings, and Contact Us validator/repository
+        │       │   ├── storage/     # Staging and MediaStore / SAF publishing
+        │       │   ├── notification/# Channels, notifications, action receiver
+        │       │   └── update/      # EngineBootstrap, AppArchitectureHelper, UpdateManager, install receivers
+        │       ├── service/         # DownloadForegroundService
+        │       └── ui/              # Compose screens: home, fetchresults, quickpopup, detected,
+        │                            #   downloadmanager, playlist, browser, settings (Updates, About, ContactUs),
+        │                            #   theme, navigation
+        └── test/                    # JVM unit tests (V5FeaturesUnitTest.kt)
 ```
 
-See [`PROJECT\_STRUCTURE.md`](PROJECT_STRUCTURE.md) for the complete file-by-file reference.
-
-\---
+---
 
 ## Permissions
 
-|Permission|Why|
-|-|-|
-|`INTERNET`, `ACCESS\_NETWORK\_STATE`|Downloading, browsing, offline checks|
-|`FOREGROUND\_SERVICE`, `FOREGROUND\_SERVICE\_DATA\_SYNC`|Download service|
-|`POST\_NOTIFICATIONS` (Android 13+)|Progress, completion and update notifications|
-|`WRITE\_EXTERNAL\_STORAGE` (max SDK 28)|Saving to Downloads on Android 8-9 only|
-|`REQUEST\_INSTALL\_PACKAGES`|Installing app updates|
+| Permission | Why |
+| - | - |
+| `INTERNET`, `ACCESS_NETWORK_STATE` | Downloading, browsing, offline checks, Contact Us submission |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC` | Download service |
+| `POST_NOTIFICATIONS` (Android 13+) | Progress, completion and update notifications |
+| `WRITE_EXTERNAL_STORAGE` (max SDK 28) | Saving to Downloads on Android 8-9 only |
+| `REQUEST_INSTALL_PACKAGES` | Installing app updates |
 
-VidGrab does **not** request `MANAGE\_EXTERNAL\_STORAGE`, `READ\_MEDIA\_\*` or `READ\_EXTERNAL\_STORAGE`. The browser, tabs, ad blocker, playlists and SponsorBlock add no further permissions.
+VidGrab does **not** request `MANAGE_EXTERNAL_STORAGE`, `READ_MEDIA_*` or `READ_EXTERNAL_STORAGE`.
 
-\---
+---
 
 ## Self-Update System
 
-**Settings → Updates** checks four components against their GitHub releases:
+**Settings → Updates** detects the installed APK build variant (`Universal (arm64-v8a + x86_64)`, `arm64-v8a`, `armeabi-v7a`, or `x86_64`) and checks components against GitHub releases:
 
-|Component|Source|Applied|
-|-|-|-|
-|yt-dlp|`yt-dlp/yt-dlp`|After app restart|
-|NewPipe Extractor|`TeamNewPipe/NewPipeExtractor`|After app restart|
-|N\_m3u8DL-RE|`nilaoda/N\_m3u8DL-RE`|After app restart|
-|VidGrab|`vidgrab-app/vidgrab`|After you confirm the Android installer|
+| Component | Source | Applied |
+| - | - | - |
+| yt-dlp | `yt-dlp/yt-dlp` | After app restart |
+| NewPipe Extractor | `TeamNewPipe/NewPipeExtractor` | After app restart |
+| N_m3u8DL-RE | `nilaoda/N_m3u8DL-RE` | After restart on `arm64-v8a`; `Built-in` Kotlin engine on `armeabi-v7a` / `x86_64` |
+| VidGrab | [`vishwjeetchakrwarti/VidGrab`](https://github.com/vishwjeetchakrwarti/VidGrab/releases) | Matching ABI APK downloaded, verified, and installed via Android `PackageInstaller` |
 
-* Checks run only when you tap **Check for updates** or open the screen after 12 hours. There are no background checks or automatic downloads.
-* Downloads resume with HTTP Range and are verified by SHA-256.
-* App updates also verify the package name, `versionCode` and signing certificate before installing.
+* Checks run only when you tap **Check** or open the screen after 12 hours. There are no background checks or automatic downloads.
+* Downloads resume with HTTP Range and are verified by SHA-256 (`digest` / `SHA256SUMS.txt`).
+* App updates verify package name, `versionCode`, packaged ABI compatibility, and signing certificate before installing.
 * Engine updates are staged, smoke-tested on the next launch, and **automatically rolled back** if the test fails.
 
 > Keep one release signing key permanently. A changed key makes every in-app update fail.
 
-\---
+---
+
+## In-App Contact Us Backend
+
+1. Open [script.google.com](https://script.google.com) under your receiving Gmail account and paste [`backend/contact_us_apps_script.gs`](backend/contact_us_apps_script.gs).
+2. In **Project Settings → Script properties**, optionally set `CONTACT_US_APP_TOKEN` to a shared random secret.
+3. Deploy as **Web app** (**Execute as: Me**, **Who has access: Anyone**).
+4. Add `CONTACT_US_ENDPOINT_URL` and `CONTACT_US_APP_TOKEN` to your local gitignored `local.properties` before building release APKs.
+
+---
 
 ## Testing
 
 Run the JVM unit tests:
 
 ```bash
-./gradlew test
+./gradlew testDebugUnitTest
 ```
 
-`V5FeaturesUnitTest` covers playlist union and fallback quality matching, range parsing (`1-5,9`), playlist vs. manifest URL classification, default audio selection, MKV enforcement for multi-audio, dual-stream progress, parallel-download bounds, SponsorBlock presets and intervals, and N\_m3u8DL-RE progress-line parsing.
+`V5FeaturesUnitTest` covers playlist union and fallback quality matching, range parsing (`1-5,9`), playlist vs. manifest URL classification, default audio selection, MKV enforcement for multi-audio, dual-stream progress, parallel-download bounds, SponsorBlock presets and intervals, N_m3u8DL-RE progress-line parsing, Contact Us email/attachment/magic-byte validation & HTTP submission, and ABI update asset selection.
 
-Device-dependent behaviour such as the N\_m3u8DL-RE exec probe should be tested on at least one Android 13, 14 and 15 device.
-
-\---
-
-## Documentation
-
-|Document|Contents|
-|-|-|
-|[Engine and App Specification](android-video-downloader-spec.md)|Router rules, engines, browser detection, screens, edge cases, update system|
-|[Design and UI Copy Specification](Video_Downloader_Android_App_Design_Spec.md)|Visual system, components, exact UI copy|
-|[Project Structure](PROJECT_STRUCTURE.md)|Folder tree, architecture flow, file-by-file reference|
-
-\---
+---
 
 ## Distribution
 
-Google Play policy generally prohibits apps that facilitate downloading from platforms like YouTube. Distribute via **GitHub Releases**, direct APK, or F-Droid. Publish a `SHA256SUMS` file (or rely on the GitHub `digest` field) with every release asset.
+Download pre-built signed APKs from [**GitHub Releases**](https://github.com/vishwjeetchakrwarti/VidGrab/releases):
 
-\---
+* `vidgrab-universal-release-signed.apk` (`arm64-v8a` + `x86_64`)
+* `vidgrab-arm64-v8a-release-signed.apk` (`arm64-v8a`)
+* `vidgrab-x86_64-release-signed.apk` (`x86_64`)
+* `vidgrab-armeabi-v7a-release-signed.apk` (`armeabi-v7a`, built-in Kotlin HLS/DASH without native N_m3u8DL-RE binary)
+* `SHA256SUMS.txt` (SHA-256 verification checksums)
+
+---
 
 ## Out of Scope
 
@@ -303,33 +322,32 @@ Google Play policy generally prohibits apps that facilitate downloading from pla
 * Detecting videos in other apps (detection works only inside the in-app browser)
 * Bookmarks, history, private mode and per-site ad-blocker exceptions
 
-\---
+---
 
 ## Licenses and Credits
 
 Bundling GPL-3.0 components means VidGrab should be distributed under GPL-3.0-compatible terms, with source available.
 
-|Component|License|
-|-|-|
-|[youtubedl-android](https://github.com/yausername/youtubedl-android)|GPL-3.0|
-|[NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor)|GPL-3.0|
-|[yt-dlp](https://github.com/yt-dlp/yt-dlp)|Unlicense|
-|[N\_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE)|MIT|
-|[FFmpeg](https://ffmpeg.org) (minimal build)|LGPL-3.0|
-|[androidx.webkit](https://developer.android.com/jetpack/androidx/releases/webkit)|Apache-2.0|
+| Component | License |
+| - | - |
+| [youtubedl-android](https://github.com/yausername/youtubedl-android) | GPL-3.0 |
+| [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor) | GPL-3.0 |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense |
+| [N_m3u8DL-RE](https://github.com/nilaoda/N_m3u8DL-RE) | MIT |
+| [FFmpeg](https://ffmpeg.org) (minimal build) | LGPL-3.0 |
+| [androidx.webkit](https://developer.android.com/jetpack/androidx/releases/webkit) | Apache-2.0 |
 
 * Ad filter lists are built from **EasyList** and **EasyPrivacy**. Check their current licenses and keep their notices.
 * SponsorBlock segment data from [sponsor.ajay.app](https://sponsor.ajay.app) is licensed under **CC BY-NC-SA 4.0** (attribution required, non-commercial). Review the terms before any paid distribution.
 
 This is not legal advice.
 
-\---
+---
 
 ## Disclaimer
 
 VidGrab is intended for downloading content you own or have permission to save. You are responsible for complying with the terms of service of the sites you use and the copyright laws that apply to you.
 
-\---
+---
 
 **Author:** Vishwjeet Chakrwarti
-

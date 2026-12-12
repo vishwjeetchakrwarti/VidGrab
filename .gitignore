@@ -4,7 +4,7 @@ build/
 **/build/
 **/.gradle/
 
-# Local configuration file (contains SDK path)
+# Local configuration file (contains SDK path and private Contact Us backend URL/token)
 local.properties
 
 # Android Studio & IntelliJ IDEA
@@ -28,6 +28,11 @@ out/
 .DS_Store
 Thumbs.db
 
-# Certificate files (V2 leftover)
+# Signing keystores & release artifacts
 *.p12
 *.crt
+*.jks
+*.keystore
+credential/
+keystore.properties
+release-apks/
