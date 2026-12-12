@@ -17,6 +17,7 @@ import com.videodownloader.app.data.engine.YtDlpEngine
 import com.videodownloader.app.data.local.DownloadDatabase
 import com.videodownloader.app.data.model.FetchHandoff
 import com.videodownloader.app.data.notification.registerNotificationChannels
+import com.videodownloader.app.data.repository.ContactUsRepository
 import com.videodownloader.app.data.repository.DownloadRepository
 import com.videodownloader.app.data.repository.SettingsRepository
 import com.videodownloader.app.data.storage.StoragePublisher
@@ -38,6 +39,8 @@ class VideoDownloaderApp : Application() {
     lateinit var downloadRepository: DownloadRepository
         private set
     lateinit var settingsRepository: SettingsRepository
+        private set
+    lateinit var contactUsRepository: ContactUsRepository
         private set
     lateinit var downloadRouter: DownloadRouter
         private set
@@ -80,6 +83,7 @@ class VideoDownloaderApp : Application() {
             .build()
         downloadRepository = DownloadRepository(database.downloadDao())
         settingsRepository = SettingsRepository(this)
+        contactUsRepository = ContactUsRepository(this)
         updateManager = com.videodownloader.app.data.update.UpdateManager(this)
         adBlocker = AdBlocker.get(this)
 

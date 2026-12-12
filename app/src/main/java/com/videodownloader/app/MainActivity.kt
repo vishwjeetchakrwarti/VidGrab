@@ -349,7 +349,15 @@ private fun AppScaffold(
                 SettingsScreen(
                     onOpenUpdates = { navController.navigate(Screen.Updates.route) },
                     onOpenSponsorBlock = { navController.navigate(Screen.SponsorBlock.route) },
+                    onOpenContactUs = { navController.navigate(Screen.ContactUs.route) },
+                    onOpenUrl = { url -> navController.navigate(Screen.Browser.createRoute(url)) },
                     snackbarHostState = snackbarHostState,
+                )
+            }
+
+            composable(Screen.ContactUs.route) {
+                com.videodownloader.app.ui.settings.ContactUsScreen(
+                    onBack = { navController.popBackStack() },
                 )
             }
 
@@ -423,6 +431,7 @@ private fun AppScaffold(
             composable(Screen.Updates.route) {
                 UpdatesScreen(
                     onBack = { navController.popBackStack() },
+                    onOpenGitHub = { url -> navController.navigate(Screen.Browser.createRoute(url)) },
                     snackbarHostState = snackbarHostState,
                 )
             }
