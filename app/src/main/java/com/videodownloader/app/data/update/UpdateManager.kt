@@ -38,7 +38,7 @@ enum class ComponentId(
     YT_DLP("yt_dlp", "yt-dlp", "Video extractors", "yt-dlp/yt-dlp"),
     NEWPIPE("newpipe", "NewPipe Extractor", "Fallback extractors", "TeamNewPipe/NewPipeExtractor"),
     NM3U8DL_RE("nm3u8dl_re", "N_m3u8DL-RE", "Streaming engine", "nilaoda/N_m3u8DL-RE"),
-    VIDGRAB("vidgrab", "VidGrab", "App updates", "vidgrab-app/vidgrab", isApp = true),
+    VIDGRAB("vidgrab", "VidGrab", "App updates", "vishwjeetchakrwarti/VidGrab", isApp = true),
 }
 
 enum class SummaryKind {
@@ -60,6 +60,7 @@ enum class RowStage {
     PAUSED,
     VERIFYING,
     BUNDLED_ONLY,
+    BUILTIN_ONLY,
     STAGED,
     READY_TO_INSTALL,
     INSTALLING,
@@ -88,6 +89,7 @@ data class ComponentUiState(
     val totalBytes: Long? = null,
     val stagedVersion: String? = null,
     val errorMessage: String? = null,
+    val missingArchAsset: Boolean = false,
 )
 
 data class UpdatesUiState(
@@ -96,6 +98,7 @@ data class UpdatesUiState(
     val rateLimitResetEpochSec: Long? = null,
     val availableCount: Int = 0,
     val stagedCount: Int = 0,
+    val architectureInfo: InstalledArchitectureInfo? = null,
     val components: List<ComponentUiState> = emptyList(),
 )
 
@@ -144,7 +147,11 @@ class UpdateManager(private val context: Context) {
         }
     }
 
+    private val archInfo: InstalledArchitectureInfo
+        get() = AppArchitectureHelper.inspectInstalledArchitecture(context)
+
     private fun buildInitialState(): UpdatesUiState {
+        val arch = archInfo
         val lastChecked = prefs.getLong(KEY_LAST_CHECKED_AT, 0L)
         val hasStaged = EngineBootstrap.hasStagedUpdates(context)
         val bundled = EngineBootstrap.readBundledVersions(context)
@@ -166,11 +173,14 @@ class UpdateManager(private val context: Context) {
                 findReadyApk(cachedCandidate.versionName)?.let { cachedCandidate }
             } else null
 
+            val isBuiltinOnly = comp == ComponentId.NM3U8DL_RE && !arch.supportsNativeNm3u8
+            val hasAssetForComp = comp == ComponentId.YT_DLP || !cachedCandidate?.downloadUrl.isNullOrBlank()
             val stage = when {
+                isBuiltinOnly -> RowStage.BUILTIN_ONLY
                 stagedVer != null -> RowStage.STAGED
                 readyApk != null -> RowStage.READY_TO_INSTALL
                 prefs.getBoolean("bundled_only_${comp.id}", false) -> RowStage.BUNDLED_ONLY
-                cachedCandidate != null && isNewer(comp, installed, cachedCandidate) -> RowStage.UPDATE_AVAILABLE
+                cachedCandidate != null && hasAssetForComp && isNewer(comp, installed, cachedCandidate) -> RowStage.UPDATE_AVAILABLE
                 lastChecked > 0L -> RowStage.UP_TO_DATE
                 else -> RowStage.INSTALLED
             }
@@ -180,11 +190,16 @@ class UpdateManager(private val context: Context) {
                 stage = stage,
                 candidate = cachedCandidate,
                 stagedVersion = stagedVer,
+                missingArchAsset = comp == ComponentId.VIDGRAB &&
+                    cachedCandidate != null &&
+                    cachedCandidate.downloadUrl.isNullOrBlank() &&
+                    isNewer(comp, installed, cachedCandidate),
             )
         }
         return recomputeSummary(
             UpdatesUiState(
                 lastCheckedAtMillis = lastChecked,
+                architectureInfo = arch,
                 components = rows,
             ),
             forceHasStaged = hasStaged,
@@ -212,19 +227,22 @@ class UpdateManager(private val context: Context) {
             return
         }
 
+        val arch = archInfo
         _state.update { cur ->
             cur.copy(
                 summaryKind = SummaryKind.CHECKING,
+                architectureInfo = arch,
                 components = cur.components.map { row ->
                     if (row.stage == RowStage.DOWNLOADING ||
                         row.stage == RowStage.VERIFYING ||
                         row.stage == RowStage.INSTALLING ||
                         row.stage == RowStage.STAGED ||
-                        row.stage == RowStage.READY_TO_INSTALL
+                        row.stage == RowStage.READY_TO_INSTALL ||
+                        row.stage == RowStage.BUILTIN_ONLY
                     ) {
                         row
                     } else {
-                        row.copy(stage = RowStage.CHECKING, errorMessage = null)
+                        row.copy(stage = RowStage.CHECKING, errorMessage = null, missingArchAsset = false)
                     }
                 }
             )
@@ -233,12 +251,21 @@ class UpdateManager(private val context: Context) {
         scope.launch {
             val results = coroutineScope {
                 ComponentId.entries.map { comp ->
-                    async { comp to fetchLatestRelease(comp) }
+                    async {
+                        if (comp == ComponentId.NM3U8DL_RE && !arch.supportsNativeNm3u8) {
+                            comp to CheckResult.NotPublished
+                        } else {
+                            comp to fetchLatestRelease(comp)
+                        }
+                    }
                 }.awaitAll()
             }
 
-            val allOffline = results.all { it.second is CheckResult.Offline }
-            val anyRateLimit = results.firstNotNullOfOrNull { (it.second as? CheckResult.RateLimited)?.resetEpochSec }
+            val networkResults = results.filterNot { (comp, _) ->
+                comp == ComponentId.NM3U8DL_RE && !arch.supportsNativeNm3u8
+            }
+            val allOffline = networkResults.isNotEmpty() && networkResults.all { it.second is CheckResult.Offline }
+            val anyRateLimit = networkResults.firstNotNullOfOrNull { (it.second as? CheckResult.RateLimited)?.resetEpochSec }
             val now = System.currentTimeMillis()
             if (!allOffline && anyRateLimit == null) {
                 prefs.edit().putLong(KEY_LAST_CHECKED_AT, now).apply()
@@ -253,15 +280,18 @@ class UpdateManager(private val context: Context) {
                         row.stage == RowStage.VERIFYING ||
                         row.stage == RowStage.INSTALLING ||
                         row.stage == RowStage.STAGED ||
-                        row.stage == RowStage.READY_TO_INSTALL
+                        row.stage == RowStage.READY_TO_INSTALL ||
+                        row.stage == RowStage.BUILTIN_ONLY
                     ) {
                         return@map row
                     }
                     when (val res = results.firstOrNull { it.first == row.component }?.second) {
                         is CheckResult.Success -> {
                             val cand = res.candidate
-                            val newer = cand != null && isNewer(row.component, row.installedVersion, cand)
-                            val readyApk = if (row.component == ComponentId.VIDGRAB && cand != null) {
+                            val newerVersion = cand != null && isNewer(row.component, row.installedVersion, cand)
+                            val hasDownload = row.component == ComponentId.YT_DLP || !cand?.downloadUrl.isNullOrBlank()
+                            val newer = newerVersion && hasDownload
+                            val readyApk = if (row.component == ComponentId.VIDGRAB && cand != null && hasDownload) {
                                 findReadyApk(cand.versionName) != null
                             } else false
                             row.copy(
@@ -273,21 +303,23 @@ class UpdateManager(private val context: Context) {
                                 },
                                 candidate = cand,
                                 errorMessage = null,
+                                missingArchAsset = row.component == ComponentId.VIDGRAB && newerVersion && !hasDownload,
                             )
                         }
                         is CheckResult.NotPublished -> row.copy(
                             stage = RowStage.UP_TO_DATE,
                             errorMessage = null,
+                            missingArchAsset = false,
                         )
                         is CheckResult.Offline -> row.copy(
-                            stage = if (row.candidate != null && isNewer(row.component, row.installedVersion, row.candidate)) {
+                            stage = if (row.candidate != null && (row.component == ComponentId.YT_DLP || !row.candidate.downloadUrl.isNullOrBlank()) && isNewer(row.component, row.installedVersion, row.candidate)) {
                                 RowStage.UPDATE_AVAILABLE
                             } else if (cur.lastCheckedAtMillis > 0L) RowStage.UP_TO_DATE else RowStage.INSTALLED,
                         )
                         is CheckResult.RateLimited,
                         is CheckResult.Error,
                         null -> row.copy(
-                            stage = if (row.candidate != null && isNewer(row.component, row.installedVersion, row.candidate)) {
+                            stage = if (row.candidate != null && (row.component == ComponentId.YT_DLP || !row.candidate.downloadUrl.isNullOrBlank()) && isNewer(row.component, row.installedVersion, row.candidate)) {
                                 RowStage.UPDATE_AVAILABLE
                             } else if (cur.lastCheckedAtMillis > 0L) RowStage.UP_TO_DATE else RowStage.INSTALLED,
                         )
@@ -298,13 +330,14 @@ class UpdateManager(private val context: Context) {
                     cur.copy(
                         lastCheckedAtMillis = if (!allOffline && anyRateLimit == null) now else cur.lastCheckedAtMillis,
                         rateLimitResetEpochSec = anyRateLimit,
+                        architectureInfo = arch,
                         components = updatedRows,
                     )
                 )
                 when {
                     allOffline -> base.copy(summaryKind = SummaryKind.OFFLINE)
                     anyRateLimit != null -> base.copy(summaryKind = SummaryKind.CHECK_FAILED)
-                    results.all { it.second is CheckResult.Error || it.second is CheckResult.Offline } ->
+                    networkResults.isNotEmpty() && networkResults.all { it.second is CheckResult.Error || it.second is CheckResult.Offline } ->
                         base.copy(summaryKind = SummaryKind.CHECK_FAILED)
                     else -> base
                 }
@@ -321,6 +354,14 @@ class UpdateManager(private val context: Context) {
 
     fun updateComponent(id: ComponentId) {
         if (downloadJobs.containsKey(id)) return
+        val arch = archInfo
+        if (id == ComponentId.NM3U8DL_RE && !arch.supportsNativeNm3u8) {
+            updateRow(id) { it.copy(stage = RowStage.BUILTIN_ONLY, errorMessage = null) }
+            _events.tryEmit(
+                UpdateEvent.ShowSnackbar("Built-in Kotlin HLS/DASH engine is active for ${arch.variant.shortLabel}")
+            )
+            return
+        }
         val row = _state.value.components.firstOrNull { it.component == id } ?: return
         val cand = row.candidate
         if (id != ComponentId.YT_DLP && cand?.downloadUrl == null) {
@@ -692,6 +733,11 @@ class UpdateManager(private val context: Context) {
         val curCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) installedInfo.longVersionCode else @Suppress("DEPRECATION") installedInfo.versionCode.toLong()
         if (newCode <= curCode) return false
 
+        val apkAbis = AppArchitectureHelper.readPackagedAbisFromApk(apkFile)
+        if (!AppArchitectureHelper.isApkAbisCompatible(apkAbis, Build.SUPPORTED_ABIS.toList())) {
+            return false
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val newSigs = archiveInfo.signingInfo?.apkContentsSigners?.map { sha256Bytes(it.toByteArray()) }?.toSet().orEmpty()
             val curSigs = installedInfo.signingInfo?.apkContentsSigners?.map { sha256Bytes(it.toByteArray()) }?.toSet().orEmpty()
@@ -799,10 +845,7 @@ class UpdateManager(private val context: Context) {
                 val n = it.optString("name").lowercase()
                 n.endsWith(".jar") && !n.contains("javadoc") && !n.contains("sources")
             }
-            ComponentId.VIDGRAB -> list.firstOrNull {
-                val n = it.optString("name").lowercase()
-                n.endsWith(".apk") && (n.contains("arm64") || !n.contains("x86"))
-            }
+            ComponentId.VIDGRAB -> AppArchitectureHelper.selectApkAssetForVariant(archInfo, list)
             ComponentId.YT_DLP -> list.firstOrNull {
                 val n = it.optString("name")
                 n == "yt-dlp" || n.endsWith(".tar.gz")
@@ -1044,5 +1087,8 @@ class UpdateManager(private val context: Context) {
         private const val KEY_RATE_LIMIT_RESET = "rate_limit_reset"
         private const val TWELVE_HOURS_MS = 12L * 3600L * 1000L
         private const val USER_AGENT = "VidGrab-Android/1.0"
+        const val VIDGRAB_GITHUB_REPO = "vishwjeetchakrwarti/VidGrab"
+        const val VIDGRAB_GITHUB_URL = "https://github.com/vishwjeetchakrwarti/VidGrab"
+        const val VIDGRAB_RELEASES_URL = "https://github.com/vishwjeetchakrwarti/VidGrab/releases"
     }
 }

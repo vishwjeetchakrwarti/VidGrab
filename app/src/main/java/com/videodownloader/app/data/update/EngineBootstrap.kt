@@ -45,7 +45,13 @@ object EngineBootstrap {
         val bundled = readBundledVersions(context)
         return when (componentId) {
             "newpipe" -> readCurrentManifestVersion(context, "newpipe") ?: bundled.newpipe
-            "nm3u8dl_re" -> readCurrentManifestVersion(context, "nm3u8dlre") ?: bundled.nm3u8dlre
+            "nm3u8dl_re" -> {
+                if (!AppArchitectureHelper.inspectInstalledArchitecture(context).supportsNativeNm3u8) {
+                    "Built-in Kotlin"
+                } else {
+                    readCurrentManifestVersion(context, "nm3u8dlre") ?: bundled.nm3u8dlre
+                }
+            }
             else -> bundled.ytdlpLibrary
         }
     }
@@ -131,6 +137,12 @@ object EngineBootstrap {
             stagingRoot.listFiles()?.forEach { compDir ->
                 if (!compDir.isDirectory) return@forEach
                 val engineKey = compDir.name
+                if (engineKey == "nm3u8dlre" &&
+                    !AppArchitectureHelper.inspectInstalledArchitecture(context).supportsNativeNm3u8
+                ) {
+                    compDir.deleteRecursively()
+                    return@forEach
+                }
                 val versionDir = compDir.listFiles()?.firstOrNull { File(it, "staged.json").exists() } ?: return@forEach
                 val stagedJson = runCatching { JSONObject(File(versionDir, "staged.json").readText()) }.getOrNull()
                 if (stagedJson == null) {
