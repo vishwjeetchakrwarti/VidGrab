@@ -30,9 +30,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.videodownloader.app.MainActivity
 import com.videodownloader.app.VideoDownloaderApp
+import com.videodownloader.app.data.analytics.AnalyticsTracker
 import com.videodownloader.app.data.engine.PlaylistEngine
 import com.videodownloader.app.data.engine.PlaylistSessionState
 import com.videodownloader.app.data.engine.RouteResult
+import com.videodownloader.app.data.engine.YtDlpEngine
 import com.videodownloader.app.data.model.*
 import com.videodownloader.app.ui.components.rememberDownloadStarter
 import com.videodownloader.app.ui.theme.LocalChipPalette
@@ -152,39 +154,46 @@ class ShareReceiverActivity : ComponentActivity() {
                     isFetching = true
                     routeError = null
                     retryStatus = null
-                    lifecycleScope.launch {
-                        try {
-                            val res = app.downloadRouter.fetch(
-                                url = url,
-                                headers = RequestHeaders(),
-                                forceDirect = forceDirect,
-                                maxRetries = 2,
-                                multiAudioEnabled = settings.multiAudioTrackEnabled,
-                                sponsorBlockEnabled = settings.sponsorBlockEnabled,
-                                onRetry = { attempt, max ->
-                                    retryStatus = attempt to max
+                        lifecycleScope.launch {
+                            AnalyticsTracker.logFetchAttempt(origin = "share", url = url)
+                            try {
+                                val res = app.downloadRouter.fetch(
+                                    url = url,
+                                    headers = RequestHeaders(),
+                                    forceDirect = forceDirect,
+                                    maxRetries = 2,
+                                    multiAudioEnabled = settings.multiAudioTrackEnabled,
+                                    sponsorBlockEnabled = settings.sponsorBlockEnabled,
+                                    onRetry = { attempt, max ->
+                                        retryStatus = attempt to max
+                                    }
+                                )
+                                when (res) {
+                                    is RouteResult.PlaylistDetected -> {
+                                        AnalyticsTracker.logFetchResult("share", url, "playlist")
+                                        openPlaylistInApp(res.url)
+                                    }
+                                    is RouteResult.Fetched -> {
+                                        AnalyticsTracker.logFetchResult("share", url, "success", res.result.reportedStreamCount)
+                                        fetchResult = res.result
+                                        routeError = null
+                                    }
+                                    else -> {
+                                        AnalyticsTracker.logFetchResult("share", url, res::class.simpleName ?: "error")
+                                        fetchResult = null
+                                        routeError = res
+                                    }
                                 }
-                            )
-                            when (res) {
-                                is RouteResult.PlaylistDetected -> {
-                                    openPlaylistInApp(res.url)
-                                }
-                                is RouteResult.Fetched -> {
-                                    fetchResult = res.result
-                                    routeError = null
-                                }
-                                else -> {
-                                    fetchResult = null
-                                    routeError = res
-                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                AnalyticsTracker.logFetchResult("share", url, "throwable")
+                                routeError = RouteResult.ExtractorError(e.message ?: "Failed to fetch streams")
+                            } finally {
+                                isFetching = false
+                                retryStatus = null
                             }
-                        } catch (e: Exception) {
-                            routeError = RouteResult.ExtractorError(e.message ?: "Failed to fetch streams")
-                        } finally {
-                            isFetching = false
-                            retryStatus = null
                         }
-                    }
                 }
 
                 LaunchedEffect(targetUrl) {
@@ -245,30 +254,27 @@ class ShareReceiverActivity : ComponentActivity() {
                                     app.settingsRepository.setLastQuickTab(tab.name)
                                 }
                             },
-                            onDownload = { stream, result ->
+                            onDownload = { selection, outputContainer, result ->
                                 val item = DownloadItem(
                                     id = UUID.randomUUID().toString(),
                                     title = result.pageTitle ?: "Video",
                                     thumbnailUrl = result.thumbnailUrl,
                                     sourceUrl = targetUrl,
-                                    selection = StreamSelection(
-                                        mix = stream.takeIf { it.kind == StreamKind.MIX },
-                                        video = stream.takeIf { it.kind == StreamKind.VIDEO_ONLY },
-                                        audio = listOfNotNull(stream.takeIf { it.kind == StreamKind.AUDIO_ONLY }),
-                                    ),
+                                    selection = selection,
                                     headers = result.headers,
                                     status = DownloadStatus.QUEUED,
-                                    outputContainer = stream.container,
+                                    outputContainer = outputContainer,
                                     durationMs = result.durationMs,
                                 )
                                 startDownload(item)
                             },
-                            onMoreOptions = { tab, chosenStream, result ->
+                            onMoreOptions = { tab, chosenStream, selectedAudioIds, result ->
                                 val fetchId = UUID.randomUUID().toString()
                                 app.fetchResultCache[fetchId] = FetchHandoff(
                                     result = result,
                                     initialTab = tab.name,
                                     preselectedStreamId = chosenStream?.id,
+                                    preselectedAudioIds = selectedAudioIds,
                                     fromShare = true,
                                 )
                                 val intent = Intent(this@ShareReceiverActivity, MainActivity::class.java).apply {
@@ -306,8 +312,9 @@ class ShareReceiverActivity : ComponentActivity() {
 }
 
 internal fun extractUrl(text: String): String? {
+    val sanitized = YtDlpEngine.sanitizeUrlInput(text)
     val regex = Regex("https?://[^\\s<>\"']+")
-    return regex.find(text)?.value?.trimEnd('.', ',', ')', ']')
+    return regex.find(sanitized)?.value?.trimEnd('.', ',', ')', ']')
 }
 
 /** §4.4: Tests 6, 7 or 8 applied to the shared URL (manifest or direct media file). */

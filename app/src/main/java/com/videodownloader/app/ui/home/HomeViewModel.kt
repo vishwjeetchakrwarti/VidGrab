@@ -4,11 +4,13 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.videodownloader.app.VideoDownloaderApp
+import com.videodownloader.app.data.analytics.AnalyticsTracker
 import com.videodownloader.app.data.engine.DownloadRouter
 import com.videodownloader.app.data.engine.PlaylistCheckResult
 import com.videodownloader.app.data.engine.PlaylistEngine
 import com.videodownloader.app.data.engine.PlaylistSessionState
 import com.videodownloader.app.data.engine.RouteResult
+import com.videodownloader.app.data.engine.YtDlpEngine
 import com.videodownloader.app.data.model.CustomHeader
 import com.videodownloader.app.data.model.FetchHandoff
 import com.videodownloader.app.data.model.RequestHeaders
@@ -50,7 +52,7 @@ class HomeViewModel(
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     fun onUrlChanged(value: String) = _uiState.update {
-        it.copy(url = value, invalidUrlError = false, routeError = null)
+        it.copy(url = YtDlpEngine.sanitizeUrlInput(value), invalidUrlError = false, routeError = null)
     }
 
     fun onToggleAdvanced() = _uiState.update { it.copy(advancedExpanded = !it.advancedExpanded) }
@@ -69,7 +71,7 @@ class HomeViewModel(
     }
 
     fun normalizeUrlForBrowserOrFetch(raw: String): String {
-        val trimmed = raw.trim()
+        val trimmed = YtDlpEngine.sanitizeUrlInput(raw).trim()
         if (trimmed.isEmpty()) return ""
         return if (!trimmed.startsWith("http://", ignoreCase = true) &&
             !trimmed.startsWith("https://", ignoreCase = true)
@@ -81,7 +83,7 @@ class HomeViewModel(
     }
 
     fun isValidUrlInput(raw: String): Boolean {
-        val trimmed = raw.trim()
+        val trimmed = YtDlpEngine.sanitizeUrlInput(raw).trim()
         if (trimmed.isEmpty()) return false
         if (trimmed.contains(" ")) return false
         return trimmed.contains(".") && !trimmed.endsWith(".")
@@ -106,11 +108,13 @@ class HomeViewModel(
         val normalized = normalizeUrlForBrowserOrFetch(state.url)
         val cleanedUrl = if (PlaylistEngine.isPlaylistUrl(normalized)) normalized else cleanVideoUrl(normalized)
         val headers = RequestHeaders(
-            origin = state.origin.ifBlank { null },
-            referer = state.referer.ifBlank { null },
-            userAgent = state.userAgent.ifBlank { null },
-            cookie = state.cookie.ifBlank { null },
-            custom = state.customHeaders.filter { it.key.isNotBlank() }.map { CustomHeader(it.key, it.value) },
+            origin = YtDlpEngine.sanitizeUrlInput(state.origin).trim().ifBlank { null },
+            referer = YtDlpEngine.sanitizeUrlInput(state.referer).trim().ifBlank { null },
+            userAgent = YtDlpEngine.sanitizeCommandArg(state.userAgent).ifBlank { null },
+            cookie = YtDlpEngine.sanitizeCommandArg(state.cookie).ifBlank { null },
+            custom = state.customHeaders
+                .map { CustomHeader(YtDlpEngine.sanitizeCommandArg(it.key).trim(), YtDlpEngine.sanitizeCommandArg(it.value)) }
+                .filter { it.key.isNotBlank() },
         )
 
         if (!forceDirect && PlaylistEngine.isPlaylistUrl(cleanedUrl)) {
@@ -138,6 +142,7 @@ class HomeViewModel(
         }
 
         viewModelScope.launch {
+            AnalyticsTracker.logFetchAttempt(origin = "home", url = cleanedUrl)
             var successFetchId: String? = null
             try {
                 val appSettings = runCatching { settingsRepository.settingsFlow.first() }.getOrNull()
@@ -155,6 +160,7 @@ class HomeViewModel(
                     }
                 )) {
                     is RouteResult.PlaylistDetected -> {
+                        AnalyticsTracker.logFetchResult("home", cleanedUrl, "playlist")
                         val session = PlaylistSessionState.pending(result.url, headers)
                         app.playlistSessions[session.id] = session
                         _uiState.update {
@@ -166,18 +172,28 @@ class HomeViewModel(
                         }
                     }
                     is RouteResult.Fetched -> {
+                        AnalyticsTracker.logFetchResult(
+                            "home",
+                            cleanedUrl,
+                            "success",
+                            result.result.reportedStreamCount,
+                        )
                         val id = UUID.randomUUID().toString()
                         fetchResultCache[id] = FetchHandoff(result = result.result)
                         _uiState.update { it.copy(isFetching = false, retryStatus = null) }
                         successFetchId = id
                     }
                     else -> {
+                        AnalyticsTracker.logFetchResult("home", cleanedUrl, result::class.simpleName ?: "error")
                         _uiState.update {
                             it.copy(isFetching = false, retryStatus = null, routeError = result)
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AnalyticsTracker.logFetchResult("home", cleanedUrl, "throwable")
                 _uiState.update {
                     it.copy(
                         isFetching = false,

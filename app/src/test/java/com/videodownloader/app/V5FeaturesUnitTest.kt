@@ -451,45 +451,159 @@ class V5FeaturesUnitTest {
     }
 
     @Test
-    fun contactUs_splitEmailAndValidation_handlesPresetsAndOtherCustomDomain() {
-        assertEquals("", ContactUsValidator.buildConfirmedEmail("alex", EmailDomainOption.NONE, ""))
-        assertEquals("alex@gmail.com", ContactUsValidator.buildConfirmedEmail(" alex ", EmailDomainOption.GMAIL, ""))
-        assertEquals("alex@outlook.com", ContactUsValidator.buildConfirmedEmail("alex", EmailDomainOption.OUTLOOK, ""))
-        assertEquals("alex@yahoo.com", ContactUsValidator.buildConfirmedEmail("alex", EmailDomainOption.YAHOO, ""))
-        assertEquals("alex@company.org", ContactUsValidator.buildConfirmedEmail("alex", EmailDomainOption.OTHER, " @Company.org "))
-
+    fun contactUs_fullEmailAndValidation_validatesWithoutDomainDropdown() {
         val validForm = ContactUsValidator.validateForm(
-            usernameInput = "alex.dev",
-            domainOption = EmailDomainOption.OTHER,
-            customDomainInput = "vidgrab.org",
+            email = "alex.dev@vidgrab.org",
             title = "Feedback",
             message = "Download speed works well.",
             attachments = emptyList(),
         )
         assertTrue(validForm.isValid)
-        assertEquals("alex.dev@vidgrab.org", validForm.confirmedEmail)
+        assertEquals("alex.dev@vidgrab.org", validForm.normalizedEmail)
 
-        val badUser = ContactUsValidator.validateForm(
-            usernameInput = "alex@gmail.com",
-            domainOption = EmailDomainOption.GMAIL,
-            customDomainInput = "",
+        val emptyEmail = ContactUsValidator.validateForm(
+            email = "   ",
             title = "Hi",
             message = "Body",
             attachments = emptyList(),
         )
-        assertFalse(badUser.isValid)
-        assertNotNull(badUser.emailError)
+        assertFalse(emptyEmail.isValid)
+        assertNotNull(emptyEmail.emailError)
 
-        val badCustomDomain = ContactUsValidator.validateForm(
-            usernameInput = "alex",
-            domainOption = EmailDomainOption.OTHER,
-            customDomainInput = "localhost",
+        val missingDomain = ContactUsValidator.validateForm(
+            email = "alex",
             title = "Hi",
             message = "Body",
             attachments = emptyList(),
         )
-        assertFalse(badCustomDomain.isValid)
-        assertNotNull(badCustomDomain.customDomainError)
+        assertFalse(missingDomain.isValid)
+        assertNotNull(missingDomain.emailError)
+
+        val badDomain = ContactUsValidator.validateForm(
+            email = "alex@localhost",
+            title = "Hi",
+            message = "Body",
+            attachments = emptyList(),
+        )
+        assertFalse(badDomain.isValid)
+        assertNotNull(badDomain.emailError)
+    }
+
+    @Test
+    fun quickDownload_filtersBelow360pAndBuildsAudioTrackChoices() {
+        val v1080 = vidStream("v1080", 1080)
+        val v720 = vidStream("v720", 720)
+        val v360 = vidStream("v360", 360)
+        val v240 = vidStream("v240", 240)
+        val v144 = vidStream("v144", 144)
+
+        val m1080 = StreamFormat(
+            id = "synth_v1080:::a_en_m4a",
+            kind = StreamKind.MIX,
+            qualityLabel = "1080p (auto-merged)",
+            codec = "H.264 · AAC",
+            container = "mp4",
+            estimatedSizeBytes = 100L,
+            isSynthesized = true,
+            effectiveResolutionPx = 1080,
+            directUrl = "https://example.com/v1080.mp4:::https://example.com/a_en.m4a:::mp4:::m4a",
+        )
+        val m720 = m1080.copy(id = "synth_v720:::a_en_m4a", qualityLabel = "720p (auto-merged)", effectiveResolutionPx = 720)
+        val m360 = m1080.copy(id = "18", qualityLabel = "360p", isSynthesized = false, effectiveResolutionPx = 360)
+        val m240 = m1080.copy(id = "synth_v240:::a_en_m4a", qualityLabel = "240p (auto-merged)", effectiveResolutionPx = 240)
+        val m144 = m1080.copy(id = "synth_v144:::a_en_m4a", qualityLabel = "144p (auto-merged)", effectiveResolutionPx = 144)
+
+        val aEnOrigM4a = audStream("a_en_m4a", 129, codec = "mp4a", container = "m4a").copy(
+            languageTag = "en", languageLabel = "English (Original)", isDefaultLanguage = true,
+        )
+        val aEnOrigWebm = audStream("a_en_webm", 129, codec = "opus", container = "webm").copy(
+            languageTag = "en", languageLabel = "English (Original)", isDefaultLanguage = true,
+        )
+        val aHiDubM4a = audStream("a_hi_m4a", 129, codec = "mp4a", container = "m4a").copy(
+            languageTag = "hi", languageLabel = "Hindi (Dubbed)", isDefaultLanguage = false,
+        )
+        val aEsDubWebm = audStream("a_es_webm", 160, codec = "opus", container = "webm").copy(
+            languageTag = "es", languageLabel = "Spanish (Dubbed)", isDefaultLanguage = false,
+        )
+
+        val fetchResult = FetchResult(
+            sourceUrl = "https://www.youtube.com/watch?v=test",
+            pageTitle = "Test Video",
+            thumbnailUrl = null,
+            mixStreams = listOf(m1080, m720, m360, m240, m144),
+            videoOnlyStreams = listOf(v1080, v720, v360, v240, v144),
+            audioOnlyStreams = listOf(aEsDubWebm, aHiDubM4a, aEnOrigM4a, aEnOrigWebm),
+            subtitles = emptyList(),
+            headers = RequestHeaders(),
+        )
+
+        // 1. Removes < 360p streams (240p & 144p) from Quick Download
+        val (filteredVideos, isFallback) = com.videodownloader.app.ui.quickpopup.filterQuickVideoStreams(fetchResult)
+        assertFalse(isFallback)
+        assertEquals(listOf(1080, 720, 360), filteredVideos.map { it.effectiveResolutionPx })
+
+        // 2. Fallback keeps highest stream when only < 360p exists
+        val lowOnly = fetchResult.copy(mixStreams = listOf(m240, m144))
+        val (lowFiltered, _) = com.videodownloader.app.ui.quickpopup.filterQuickVideoStreams(lowOnly)
+        assertEquals(listOf(240), lowFiltered.map { it.effectiveResolutionPx })
+
+        // 3. Groups bitrates/containers per track and selects Original by default
+        val trackOpts = com.videodownloader.app.ui.quickpopup.buildQuickAudioTrackOptions(fetchResult.audioOnlyStreams)
+        assertEquals(3, trackOpts.size)
+        val defKey = com.videodownloader.app.ui.quickpopup.defaultQuickAudioTrackKey(trackOpts, fetchResult.audioOnlyStreams)
+        assertEquals(trackOpts.first().key, defKey)
+        assertTrue(trackOpts.first().isOriginal)
+        assertEquals("English · Original", trackOpts.first().displayName)
+
+        // 4. Single-track video collapses to 1 track option (row stays hidden)
+        val singleTrackOpts = com.videodownloader.app.ui.quickpopup.buildQuickAudioTrackOptions(
+            listOf(audStream("s1", 128), audStream("s2", 64, codec = "opus", container = "webm"))
+        )
+        assertEquals(1, singleTrackOpts.size)
+
+        // 5. Video tab + multi-audio selection forces MKV with all selected tracks
+        val multiChoice = com.videodownloader.app.ui.quickpopup.buildQuickDownloadChoice(
+            activeTab = com.videodownloader.app.ui.quickpopup.QuickTab.VIDEO,
+            fetchResult = fetchResult,
+            selectedVideo = m1080,
+            selectedAudioFormat = aEnOrigM4a,
+            selectedTrackOptions = listOf(trackOpts[0], trackOpts[1]),
+            defaultTrackKey = defKey,
+            hasNoMixFallbackVideoOnly = false,
+        )
+        assertNotNull(multiChoice)
+        assertEquals("mkv", multiChoice?.outputContainer)
+        assertEquals("v1080", multiChoice?.selection?.video?.id)
+        assertEquals(2, multiChoice?.selection?.audio?.size)
+
+        // 6. Video tab + single non-default dubbed audio track on real MIX stream swaps to videoOnly + dubbed audio
+        val hindiOpt = trackOpts.first { it.languageTag == "hi" }
+        val swappedChoice = com.videodownloader.app.ui.quickpopup.buildQuickDownloadChoice(
+            activeTab = com.videodownloader.app.ui.quickpopup.QuickTab.VIDEO,
+            fetchResult = fetchResult,
+            selectedVideo = m360,
+            selectedAudioFormat = aEnOrigM4a,
+            selectedTrackOptions = listOf(hindiOpt),
+            defaultTrackKey = defKey,
+            hasNoMixFallbackVideoOnly = false,
+        )
+        assertEquals("v360", swappedChoice?.selection?.video?.id)
+        assertEquals(listOf("a_hi_m4a"), swappedChoice?.selection?.audio?.map { it.id })
+        assertEquals("mp4", swappedChoice?.outputContainer)
+
+        // 7. Audio tab preserves original source container (webm for opus display label)
+        val opusDisplay = aEnOrigWebm.copy(container = "opus")
+        val audioChoice = com.videodownloader.app.ui.quickpopup.buildQuickDownloadChoice(
+            activeTab = com.videodownloader.app.ui.quickpopup.QuickTab.AUDIO,
+            fetchResult = fetchResult,
+            selectedVideo = m1080,
+            selectedAudioFormat = opusDisplay,
+            selectedTrackOptions = listOf(trackOpts.first()),
+            defaultTrackKey = defKey,
+            hasNoMixFallbackVideoOnly = false,
+        )
+        assertEquals("webm", audioChoice?.outputContainer)
+        assertEquals(listOf("a_en_webm"), audioChoice?.selection?.audio?.map { it.id })
     }
 
     @Test
@@ -730,5 +844,149 @@ class V5FeaturesUnitTest {
             "vidgrab-armeabi-v7a-release-signed.apk",
             com.videodownloader.app.data.update.AppArchitectureHelper.selectApkAssetDescriptorForVariant(v7aInfo, fullReleaseAssets)?.name,
         )
+    }
+
+    @Test
+    fun ytDlpVersionParser_parsesBundledVersionPyAndOrdersChronologically() {
+        val oldPy = "__version__ = '2025.11.12'\nRELEASE_GIT_HEAD = 'abc'"
+        val newPy = "__version__ = \"2026.12.12\"\nRELEASE_GIT_HEAD = 'def'"
+        val oldVer = com.videodownloader.app.data.engine.YtDlpEngine.parseYtDlpVersionFromPy(oldPy)
+        val newVer = com.videodownloader.app.data.engine.YtDlpEngine.parseYtDlpVersionFromPy(newPy)
+        assertEquals("2025.11.12", oldVer)
+        assertEquals("2026.12.12", newVer)
+        assertTrue(com.videodownloader.app.data.engine.YtDlpEngine.compareVersions(oldVer!!, com.videodownloader.app.data.engine.YtDlpEngine.BUNDLED_YTDLP_VERSION) < 0)
+        assertEquals(0, com.videodownloader.app.data.engine.YtDlpEngine.compareVersions(newVer!!, com.videodownloader.app.data.engine.YtDlpEngine.BUNDLED_YTDLP_VERSION))
+        assertTrue(com.videodownloader.app.data.engine.YtDlpEngine.compareVersions("2026.12.2", "2026.12.12") < 0)
+        assertTrue(com.videodownloader.app.data.engine.YtDlpEngine.compareVersions("2027.01.01", "2026.12.12") > 0)
+    }
+
+    @Test
+    fun sanitizeUrlAndCommandArg_stripsNullAndControlChars() {
+        val dirtyUrl = "https://www.instagram.com/reel/Dghj_neJT4j/?bqrl=MTY2\u0000aXJmYnQ4b3kyZg==\u200B\r\n"
+        val cleanUrl = com.videodownloader.app.data.engine.YtDlpEngine.sanitizeUrlInput(dirtyUrl)
+        assertEquals("https://www.instagram.com/reel/Dghj_neJT4j/?bqrl=MTY2aXJmYnQ4b3kyZg==", cleanUrl)
+        assertFalse('\u0000' in cleanUrl)
+
+        val spaced = "https://example.com/a b"
+        assertEquals(spaced, com.videodownloader.app.data.engine.YtDlpEngine.sanitizeUrlInput(spaced))
+
+        val dirtyHeader = "a=1;\u0000 b=2\r\n"
+        assertEquals("a=1; b=2", com.videodownloader.app.data.engine.YtDlpEngine.sanitizeCommandArg(dirtyHeader))
+
+        assertTrue(DownloadRouter.isTransientFailure("IncompleteRead(109451 bytes read)"))
+        assertTrue(DownloadRouter.isTransientFailure("[SSL] record layer failure (_ssl.c:2580)"))
+    }
+
+    @Test
+    fun playlistAvailability_treatsNullAndMissingAsPlayable() {
+        assertTrue(PlaylistEngine.isEntryAvailabilityPlayable(null))
+        assertTrue(PlaylistEngine.isEntryAvailabilityPlayable(""))
+        assertTrue(PlaylistEngine.isEntryAvailabilityPlayable("null"))
+        assertTrue(PlaylistEngine.isEntryAvailabilityPlayable("public"))
+        assertTrue(PlaylistEngine.isEntryAvailabilityPlayable("UNLISTED"))
+        assertFalse(PlaylistEngine.isEntryAvailabilityPlayable("private"))
+        assertFalse(PlaylistEngine.isEntryAvailabilityPlayable("needs_auth"))
+        assertFalse(PlaylistEngine.isEntryAvailabilityPlayable("subscriber_only"))
+    }
+
+    @Test
+    fun readCachedYtDlpVersion_handlesShebangZipappPreamble() {
+        val tmpZip = java.io.File.createTempFile("ytdlp_test_", ".zip")
+        try {
+            val baos = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(baos).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("yt_dlp/version.py"))
+                zos.write("__version__ = '2026.12.25'\n".toByteArray())
+                zos.closeEntry()
+            }
+            tmpZip.outputStream().use { out ->
+                out.write("#!/usr/bin/env python3\n".toByteArray())
+                out.write(baos.toByteArray())
+            }
+            assertEquals(
+                "2026.12.25",
+                com.videodownloader.app.data.engine.YtDlpEngine.readCachedYtDlpVersion(tmpZip),
+            )
+        } finally {
+            tmpZip.delete()
+        }
+    }
+
+    @Test
+    fun newPipeWorkerAndSliceSizing_unlocksFasterParallelDownloads() {
+        val np = com.videodownloader.app.data.engine.NewPipeEngine
+        assertEquals(1, np.computeWorkerCount(isGooglevideo = true, threadCount = 1))
+        assertEquals(11, np.computeWorkerCount(isGooglevideo = true, threadCount = 11))
+        assertEquals(12, np.computeWorkerCount(isGooglevideo = true, threadCount = 32))
+        assertEquals(32, np.computeWorkerCount(isGooglevideo = false, threadCount = 32))
+
+        assertEquals(2L * 1024 * 1024, np.computeSliceSizeBytes(isGooglevideo = true, totalBytes = 10L * 1024 * 1024))
+        assertEquals(4L * 1024 * 1024, np.computeSliceSizeBytes(isGooglevideo = true, totalBytes = 80L * 1024 * 1024))
+        assertEquals(2L * 1024 * 1024, np.computeSliceSizeBytes(isGooglevideo = false, totalBytes = 80L * 1024 * 1024))
+    }
+
+    @Test
+    fun playlistEngine_tripsCooldownOnNewPipeBotBlock() {
+        assertTrue(PlaylistEngine.isNewPipePlayerAvailable(nowMs = 1_000_000L))
+        PlaylistEngine.noteNewPipeFailure(
+            com.videodownloader.app.data.engine.RouteResult.PermanentError(
+                rawMessage = "Sign in to confirm that you're not a bot",
+                isSignInOrAgeGate = true,
+            ),
+            nowMs = 1_000_000L,
+        )
+        assertFalse(PlaylistEngine.isNewPipePlayerAvailable(nowMs = 1_000_500L))
+        assertTrue(PlaylistEngine.isNewPipePlayerAvailable(nowMs = 2_000_000L))
+    }
+
+    @Test
+    fun browserCookieHelper_parsesMergesAndFormatsNetscapeYoutubeCookies() {
+        val anonCookies = "VISITOR_INFO1_LIVE=xyz; PREF=f4=4000000; SOCS=CAI"
+        assertFalse(com.videodownloader.app.data.browser.BrowserCookieHelper.hasYouTubeAuthCookies(anonCookies))
+
+        val authedCookies = com.videodownloader.app.data.browser.BrowserCookieHelper.mergeCookieHeaders(
+            anonCookies,
+            "SAPISID=abc123/def; __Secure-3PAPISID=ghi456; LOGIN_INFO=tok789",
+        )
+        assertNotNull(authedCookies)
+        assertTrue(com.videodownloader.app.data.browser.BrowserCookieHelper.hasYouTubeAuthCookies(authedCookies))
+
+        val netscape = com.videodownloader.app.data.browser.BrowserCookieHelper.buildNetscapeCookieContent(
+            targetUrl = "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            cookieHeader = authedCookies!!,
+            nowEpochSec = 1_700_000_000L,
+        )
+        assertNotNull(netscape)
+        assertTrue(netscape!!.startsWith("# Netscape HTTP Cookie File"))
+        assertTrue(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t1731536000\tSAPISID\tabc123/def"))
+        assertTrue(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t1731536000\t__Secure-3PAPISID\tghi456"))
+        assertTrue(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t1731536000\tLOGIN_INFO\ttok789"))
+    }
+
+    @Test
+    fun downloadRouter_classifiesMembersOnlyAndAgeRestrictedAsCookieRecoverable_andPaidDrmAsNonCookie() {
+        val membersNewPipe = DownloadRouter.classifyErrorMessage("This video is only available for members of the channel of this video")
+        assertTrue(membersNewPipe is com.videodownloader.app.data.engine.RouteResult.PermanentError)
+        assertTrue((membersNewPipe as com.videodownloader.app.data.engine.RouteResult.PermanentError).isSignInOrAgeGate)
+
+        val membersYtDlp = DownloadRouter.classifyErrorMessage("Join this channel to get access to members-only content like this video.")
+        assertTrue(membersYtDlp is com.videodownloader.app.data.engine.RouteResult.PermanentError)
+        assertTrue((membersYtDlp as com.videodownloader.app.data.engine.RouteResult.PermanentError).isSignInOrAgeGate)
+
+        val ageNewPipe = DownloadRouter.classifyErrorMessage("This age-restricted video cannot be watched anonymously")
+        assertTrue(ageNewPipe is com.videodownloader.app.data.engine.RouteResult.PermanentError)
+        assertTrue((ageNewPipe as com.videodownloader.app.data.engine.RouteResult.PermanentError).isSignInOrAgeGate)
+
+        val paidMovie = DownloadRouter.classifyErrorMessage("This video is a paid video")
+        assertTrue(paidMovie is com.videodownloader.app.data.engine.RouteResult.PermanentError)
+        assertFalse((paidMovie as com.videodownloader.app.data.engine.RouteResult.PermanentError).isSignInOrAgeGate)
+
+        val drmError = DownloadRouter.classifyErrorMessage("ERROR: This video is DRM protected")
+        assertTrue(drmError is com.videodownloader.app.data.engine.RouteResult.PermanentError)
+        assertFalse((drmError as com.videodownloader.app.data.engine.RouteResult.PermanentError).isSignInOrAgeGate)
+
+        // Video-specific members gate should not trip global NewPipe player cooldown
+        PlaylistEngine.noteNewPipeFailure(membersNewPipe, nowMs = 5_000_000L)
+        assertTrue(PlaylistEngine.isNewPipePlayerAvailable(nowMs = 5_000_100L))
     }
 }

@@ -3,6 +3,7 @@ package com.videodownloader.app.data.engine
 import android.content.Context
 import android.util.Log
 import com.videodownloader.app.data.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -12,10 +13,16 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo as NpPlaylistInfo
+import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.ContentAvailability
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileWriter
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -52,16 +59,24 @@ class NewPipeEngine(private val appContext: Context) {
                 .build()
         }
 
+        private const val PROGRESS_EMIT_INTERVAL_MS = 120L
+        private const val IO_BUFFER_BYTES = 131072 // 128 KB
+
         // Dedicated HTTP/1.1 client for multi-slice downloads so worker coroutines open distinct TCP connections
         // instead of sharing one throttled HTTP/2 multiplexed socket.
         private val sliceHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
-                .connectionPool(okhttp3.ConnectionPool(32, 5, TimeUnit.MINUTES))
-                .connectTimeout(30, TimeUnit.SECONDS)
+                .connectionPool(okhttp3.ConnectionPool(48, 5, TimeUnit.MINUTES))
+                .dispatcher(okhttp3.Dispatcher().apply {
+                    maxRequests = 64
+                    maxRequestsPerHost = 64
+                })
+                .connectTimeout(25, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
                 .build()
         }
 
@@ -76,6 +91,106 @@ class NewPipeEngine(private val appContext: Context) {
                 }
             }
         }
+
+        fun isSupported(url: String): Boolean = runCatching {
+            ensureInitialized()
+            NewPipe.getServiceByUrl(url) != null
+        }.getOrDefault(false)
+
+        internal fun computeWorkerCount(isGooglevideo: Boolean, threadCount: Int): Int =
+            if (isGooglevideo) threadCount.coerceIn(1, 12) else threadCount.coerceIn(1, 32)
+
+        internal fun computeSliceSizeBytes(isGooglevideo: Boolean, totalBytes: Long): Long = when {
+            isGooglevideo && totalBytes > 32L * 1024L * 1024L -> 4L * 1024L * 1024L
+            isGooglevideo -> 2L * 1024L * 1024L
+            totalBytes > 32L * 1024L * 1024L -> 2L * 1024L * 1024L
+            else -> 1024L * 1024L
+        }
+    }
+
+    data class FastPlaylistMetadata(
+        val playlistId: String,
+        val title: String,
+        val sourceLabel: String,
+        val entries: List<PlaylistEntry>,
+        val unavailableCount: Int,
+        val truncated: Boolean,
+        val firstThumbnailUrl: String?,
+    )
+
+    suspend fun extractPlaylistMetadata(url: String, maxEntries: Int): FastPlaylistMetadata = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val service = NewPipe.getServiceByUrl(url)
+            ?: throw IllegalArgumentException("URL not supported by NewPipe")
+        val info = NpPlaylistInfo.getInfo(service, url)
+        val rawItems = mutableListOf<StreamInfoItem>()
+        rawItems += info.relatedItems.orEmpty()
+        var nextPage = info.nextPage
+        while (nextPage != null && rawItems.size <= maxEntries) {
+            val page = NpPlaylistInfo.getMoreItems(service, url, nextPage)
+            val pageItems = page.items.orEmpty()
+            if (pageItems.isEmpty()) break
+            rawItems += pageItems
+            nextPage = page.nextPage
+        }
+
+        val truncated = rawItems.size > maxEntries
+        val limit = minOf(rawItems.size, maxEntries)
+        val playable = mutableListOf<PlaylistEntry>()
+        var unavailableCount = 0
+
+        for (i in 0 until limit) {
+            val item = rawItems[i]
+            val title = item.name?.trim().orEmpty()
+            val itemUrl = item.url?.trim().orEmpty()
+            val avail = runCatching { item.contentAvailability }.getOrNull()
+            val isUnavailableTitle = title.equals("[Private video]", ignoreCase = true) ||
+                title.equals("[Deleted video]", ignoreCase = true) ||
+                title.equals("[Unavailable video]", ignoreCase = true)
+            val isUnavailableAvail = avail == ContentAvailability.MEMBERSHIP ||
+                avail == ContentAvailability.PAID ||
+                avail == ContentAvailability.UPCOMING
+
+            if (itemUrl.isBlank() || isUnavailableTitle || isUnavailableAvail) {
+                unavailableCount++
+                continue
+            }
+
+            val vidId = Regex("[?&]v=([^&#]+)").find(itemUrl)?.groupValues?.get(1)
+                ?: itemUrl.substringBefore('?').substringAfterLast('/').takeIf { it.isNotBlank() }
+                ?: "item_$i"
+            val thumb = item.thumbnails?.lastOrNull()?.url?.ifBlank { null }
+            val durMs = if (item.duration > 0L) item.duration * 1000L else null
+
+            playable += PlaylistEntry(
+                id = vidId,
+                title = title.ifBlank { "Video ${playable.size + 1}" },
+                url = itemUrl,
+                thumbnailUrl = thumb,
+                durationMs = durMs,
+                playlistIndex = playable.size,
+            )
+        }
+
+        val host = runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("")
+        val sourceName = when {
+            host.contains("youtube.com") || host.contains("youtu.be") -> "YouTube"
+            host.contains("soundcloud.com") -> "SoundCloud"
+            host.contains("vimeo.com") -> "Vimeo"
+            else -> service.serviceInfo?.name?.ifBlank { null } ?: host.removePrefix("www.").ifBlank { "Web" }
+        }
+        val firstThumb = info.thumbnails?.lastOrNull()?.url?.ifBlank { null }
+            ?: playable.firstNotNullOfOrNull { it.thumbnailUrl }
+
+        FastPlaylistMetadata(
+            playlistId = info.id?.ifBlank { null } ?: UUID.randomUUID().toString(),
+            title = info.name?.ifBlank { null } ?: "Playlist",
+            sourceLabel = sourceName,
+            entries = playable,
+            unavailableCount = unavailableCount,
+            truncated = truncated,
+            firstThumbnailUrl = firstThumb,
+        )
     }
 
     suspend fun extract(url: String, headers: RequestHeaders): RouteResult = withContext(Dispatchers.IO) {
@@ -150,6 +265,8 @@ class NewPipeEngine(private val appContext: Context) {
                     rawStreamCount = mix.size + videoOnly.size + audioOnly.size + subtitles.size,
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Extraction failed: ${e.message}", e)
             DownloadRouter.classifyErrorMessage(e.message ?: e.toString())
@@ -189,6 +306,9 @@ class NewPipeEngine(private val appContext: Context) {
             val fallbackDesktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
             val userAgent = if (isGooglevideo) {
                 when {
+                    YoutubeParsingHelper.isVisionOsStreamingUrl(downloadUrl) ||
+                        Regex("""[?&]c=VISIONOS(?:&|$)""").containsMatchIn(downloadUrl) ->
+                        YoutubeParsingHelper.getVisionOsUserAgent(Localization("en", "US"))
                     Regex("""[?&]c=IOS(?:&|$)""").containsMatchIn(downloadUrl) ->
                         "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
                     Regex("""[?&]c=ANDROID(?:&|$)""").containsMatchIn(downloadUrl) ->
@@ -266,8 +386,8 @@ class NewPipeEngine(private val appContext: Context) {
                 runCatching { partFile.delete() }
             }
 
-            val rawWorkers = if (isGooglevideo) threadCount.coerceIn(1, 4) else threadCount.coerceIn(1, 32)
-            val sliceSize = if (isGooglevideo) 2L * 1024L * 1024L else 1024L * 1024L
+            val rawWorkers = computeWorkerCount(isGooglevideo, threadCount)
+            val sliceSize = computeSliceSizeBytes(isGooglevideo, totalContentLength)
 
             var trySequentialFallback = false
             var sliceFatalError: String? = null
@@ -308,6 +428,7 @@ class NewPipeEngine(private val appContext: Context) {
                 }
 
                 val totalDownloaded = AtomicLong(initialDownloaded)
+                val lastEmitMs = AtomicLong(0L)
                 val startTime = System.currentTimeMillis()
                 val fatalHttpError = java.util.concurrent.atomic.AtomicReference<String?>(null)
                 val lastSliceReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -320,11 +441,12 @@ class NewPipeEngine(private val appContext: Context) {
                 }
                 sliceChannel.close()
 
+                val journalWriter = BufferedWriter(FileWriter(journalFile, true))
                 try {
                     coroutineScope {
                         val workers = (0 until workerCount).map {
                             async(Dispatchers.IO) {
-                                val buffer = ByteArray(65536)
+                                val buffer = ByteArray(IO_BUFFER_BYTES)
                                 for (sliceIdx in sliceChannel) {
                                     if (fatalHttpError.get() != null) break
                                     val sliceStart = sliceIdx * sliceSize
@@ -377,26 +499,34 @@ class NewPipeEngine(private val appContext: Context) {
                                                     }
                                                     bytesAddedThisAttempt += read.toLong()
                                                     val currentTotal = totalDownloaded.addAndGet(read.toLong())
-                                                    val elapsed = System.currentTimeMillis() - startTime
-                                                    val bytesSinceStart = (currentTotal - initialDownloaded).coerceAtLeast(0L)
-                                                    val speedBps = if (elapsed > 0 && bytesSinceStart > 0) bytesSinceStart * 1000 / elapsed else 0L
-                                                    val percent = if (totalContentLength > 0) (currentTotal * 100 / totalContentLength).toInt() else -1
-                                                    val etaSec = if (speedBps > 0 && totalContentLength > 0 && totalContentLength > currentTotal) {
-                                                        (totalContentLength - currentTotal) / speedBps
-                                                    } else null
-                                                    onProgress(percent.coerceIn(0, 100), speedBps, etaSec)
+                                                    val now = System.currentTimeMillis()
+                                                    val prevEmit = lastEmitMs.get()
+                                                    val done = totalContentLength > 0 && currentTotal >= totalContentLength
+                                                    if (done || (now - prevEmit >= PROGRESS_EMIT_INTERVAL_MS && lastEmitMs.compareAndSet(prevEmit, now))) {
+                                                        val elapsed = now - startTime
+                                                        val bytesSinceStart = (currentTotal - initialDownloaded).coerceAtLeast(0L)
+                                                        val speedBps = if (elapsed > 0 && bytesSinceStart > 0) bytesSinceStart * 1000 / elapsed else 0L
+                                                        val percent = if (totalContentLength > 0) (currentTotal * 100 / totalContentLength).toInt() else -1
+                                                        val etaSec = if (speedBps > 0 && totalContentLength > 0 && totalContentLength > currentTotal) {
+                                                            (totalContentLength - currentTotal) / speedBps
+                                                        } else null
+                                                        onProgress(percent.coerceIn(0, 100), speedBps, etaSec)
+                                                    }
                                                 }
 
                                                 if (slicePos - sliceStart == expectedBytes) {
                                                     success = true
                                                     completedSlices.add(sliceIdx)
-                                                    synchronized(journalFile) {
-                                                        journalFile.appendText("$sliceIdx\n")
+                                                    synchronized(journalWriter) {
+                                                        journalWriter.write("$sliceIdx\n")
+                                                        journalWriter.flush()
                                                     }
                                                 } else {
                                                     lastSliceReason.set("Short slice $sliceIdx (${slicePos - sliceStart}/$expectedBytes)")
                                                 }
                                             }
+                                        } catch (e: CancellationException) {
+                                            throw e
                                         } catch (e: Exception) {
                                             lastSliceReason.set(e.message ?: e.javaClass.simpleName)
                                             Log.w(TAG, "Slice $sliceIdx attempt $attempts error: ${e.message}")
@@ -424,7 +554,7 @@ class NewPipeEngine(private val appContext: Context) {
                         workers.awaitAll()
                     }
 
-                    fileChannel.force(true)
+                    runCatching { journalWriter.close() }
                     fileChannel.close()
                     raf.close()
                     journalFile.delete()
@@ -435,20 +565,24 @@ class NewPipeEngine(private val appContext: Context) {
 
                     Log.i(TAG, "Burst slice download complete ($workerCount workers): ${finalFile.absolutePath} ($totalContentLength bytes)")
                     return@withContext EngineDownloadResult.Success(finalFile.absolutePath)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     val errMsg = fatalHttpError.get() ?: e.message ?: e.toString()
                     Log.w(TAG, "Multi-slice transfer ended with '$errMsg'")
                     val lower = errMsg.lowercase()
-                    if (lower.contains("403") || lower.contains("410") || lower.contains("401")) {
+                    if (lower.contains("410") || lower.contains("401")) {
                         sliceFatalError = errMsg
                     } else {
-                        // Fall back cleanly once to single-stream sequential transfer
+                        // Fall back cleanly once to single-stream HTTP/2 sequential transfer (also handles edge 403s on burst HTTP/1.1 slices)
                         sliceFatalError = errMsg
                         trySequentialFallback = true
+                        runCatching { journalWriter.close() }
                         runCatching { journalFile.delete() }
                         runCatching { partFile.delete() }
                     }
                 } finally {
+                    runCatching { journalWriter.close() }
                     runCatching { fileChannel.close() }
                     runCatching { raf.close() }
                 }
@@ -489,7 +623,8 @@ class NewPipeEngine(private val appContext: Context) {
                 val totalExpected = if (totalContentLength > 0) totalContentLength else body.contentLength()
                 var totalRead = if (isAppend) existingBytes else 0L
                 val startTime = System.currentTimeMillis()
-                val buffer = ByteArray(65536)
+                var lastSeqEmitMs = 0L
+                val buffer = ByteArray(IO_BUFFER_BYTES)
 
                 body.byteStream().use { inputStream ->
                     java.io.FileOutputStream(partFile, isAppend).use { out ->
@@ -498,15 +633,20 @@ class NewPipeEngine(private val appContext: Context) {
                             out.write(buffer, 0, bytesRead)
                             totalRead += bytesRead
 
-                            val elapsed = System.currentTimeMillis() - startTime
-                            val bytesSinceStart = totalRead - existingBytes
-                            val speedBps = if (elapsed > 0 && bytesSinceStart > 0) bytesSinceStart * 1000 / elapsed else 0L
-                            val percent = if (totalExpected > 0) (totalRead * 100 / totalExpected).toInt() else -1
-                            val etaSec = if (speedBps > 0 && totalExpected > 0 && totalExpected > totalRead) {
-                                (totalExpected - totalRead) / speedBps
-                            } else null
+                            val now = System.currentTimeMillis()
+                            val done = totalExpected > 0 && totalRead >= totalExpected
+                            if (done || now - lastSeqEmitMs >= PROGRESS_EMIT_INTERVAL_MS) {
+                                lastSeqEmitMs = now
+                                val elapsed = now - startTime
+                                val bytesSinceStart = totalRead - existingBytes
+                                val speedBps = if (elapsed > 0 && bytesSinceStart > 0) bytesSinceStart * 1000 / elapsed else 0L
+                                val percent = if (totalExpected > 0) (totalRead * 100 / totalExpected).toInt() else -1
+                                val etaSec = if (speedBps > 0 && totalExpected > 0 && totalExpected > totalRead) {
+                                    (totalExpected - totalRead) / speedBps
+                                } else null
 
-                            onProgress(percent.coerceIn(0, 100), speedBps, etaSec)
+                                onProgress(percent.coerceIn(0, 100), speedBps, etaSec)
+                            }
                         }
                     }
                 }
@@ -551,10 +691,11 @@ class NewPipeEngine(private val appContext: Context) {
         val bitrate = runCatching { vs.bitrate }.getOrNull() ?: 0
         val size = estimateSize(url, durationSec, bitrate)
 
+        val realItag = runCatching { vs.itagItem?.id }.getOrNull()?.takeIf { it > 0 } ?: vs.formatId
         val codecName = vs.codec?.ifBlank { null } ?: if (container == "mp4") "avc1" else "vp9"
 
         return StreamFormat(
-            id = "np_${kind.name.lowercase()}_${height}p_${vs.formatId}",
+            id = "np_${kind.name.lowercase()}_${height}p_${realItag}",
             kind = kind,
             qualityLabel = quality,
             codec = codecName,
@@ -623,11 +764,12 @@ class NewPipeEngine(private val appContext: Context) {
         val langSlug = langTag?.lowercase()?.replace(Regex("[^a-z0-9]+"), "_")?.trim('_').orEmpty()
         val trackSlug = runCatching { aus.audioTrackId }.getOrNull()
             ?.lowercase()?.replace(Regex("[^a-z0-9]+"), "_")?.trim('_')?.take(24).orEmpty()
+        val realItag = runCatching { aus.itagItem?.id }.getOrNull()?.takeIf { it > 0 } ?: aus.formatId
         val baseId = buildList {
             add("np_audio")
             add("${rawBitrate}kbps")
             add(container)
-            add(aus.formatId.toString())
+            add(realItag.toString())
             if (trackSlug.isNotBlank()) add(trackSlug)
             else if (langSlug.isNotBlank()) add(langSlug)
             if (typeSuffix != null) add(typeSuffix.lowercase())

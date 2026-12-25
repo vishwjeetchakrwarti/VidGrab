@@ -23,14 +23,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.videodownloader.app.data.model.EmailDomainOption
 import com.videodownloader.app.data.repository.ContactUsValidator
 import com.videodownloader.app.ui.components.GradientButton
 import com.videodownloader.app.ui.components.PillChip
 import com.videodownloader.app.ui.theme.LocalChipPalette
 import com.videodownloader.app.ui.theme.tabular
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContactUsScreen(
     onBack: () -> Unit,
@@ -38,7 +36,6 @@ fun ContactUsScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val chips = LocalChipPalette.current
-    var domainDropdownExpanded by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -46,15 +43,6 @@ fun ContactUsScreen(
         if (uris.isNotEmpty()) {
             viewModel.onFilesPicked(uris)
         }
-    }
-
-    val dropdownOptions = remember {
-        listOf(
-            EmailDomainOption.GMAIL,
-            EmailDomainOption.OUTLOOK,
-            EmailDomainOption.YAHOO,
-            EmailDomainOption.OTHER,
-        )
     }
 
     Scaffold(
@@ -99,138 +87,37 @@ fun ContactUsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            // 1. Split Email Address (Username + @ + Domain Dropdown + Custom Domain)
+            // 1. Email address (full email including domain)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "1. Email address",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = state.username,
-                        onValueChange = viewModel::onUsernameChanged,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("contact_email_username"),
-                        placeholder = { Text("username") },
-                        singleLine = true,
-                        isError = state.emailError != null,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Email,
-                            imeAction = ImeAction.Next,
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                    )
-                    Text(
-                        text = "@",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    ExposedDropdownMenuBox(
-                        expanded = domainDropdownExpanded,
-                        onExpandedChange = { domainDropdownExpanded = !domainDropdownExpanded },
-                        modifier = Modifier.weight(1.05f),
-                    ) {
-                        OutlinedTextField(
-                            value = state.selectedDomain.label,
-                            onValueChange = {},
-                            readOnly = true,
-                            singleLine = true,
-                            isError = state.emailError != null && state.selectedDomain == EmailDomainOption.NONE,
-                            trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = domainDropdownExpanded)
-                            },
-                            modifier = Modifier
-                                .menuAnchor()
-                                .fillMaxWidth()
-                                .testTag("contact_email_domain"),
-                            shape = RoundedCornerShape(14.dp),
-                        )
-                        ExposedDropdownMenu(
-                            expanded = domainDropdownExpanded,
-                            onDismissRequest = { domainDropdownExpanded = false },
-                        ) {
-                            dropdownOptions.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(option.label) },
-                                    onClick = {
-                                        domainDropdownExpanded = false
-                                        viewModel.onDomainSelected(option)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (state.selectedDomain == EmailDomainOption.OTHER) {
-                    Spacer(Modifier.height(2.dp))
-                    OutlinedTextField(
-                        value = state.customDomain,
-                        onValueChange = viewModel::onCustomDomainChanged,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("contact_custom_domain"),
-                        placeholder = { Text("Enter domain (e.g. company.com)") },
-                        singleLine = true,
-                        isError = state.customDomainError != null,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Next,
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                    )
-                    state.customDomainError?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-
-                state.emailError?.let { err ->
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-
-            // 2. Confirmed Email Address (auto-combined, read-only)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "2. Confirmed email address",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
                 OutlinedTextField(
-                    value = state.confirmedEmail,
-                    onValueChange = {},
-                    readOnly = true,
-                    singleLine = true,
-                    placeholder = { Text("Automatically combined from email address") },
+                    value = state.email,
+                    onValueChange = viewModel::onEmailChanged,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("contact_confirmed_email"),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        .testTag("contact_email"),
+                    placeholder = { Text("name@example.com") },
+                    singleLine = true,
+                    isError = state.emailError != null,
+                    supportingText = state.emailError?.let { err ->
+                        { Text(err, color = MaterialTheme.colorScheme.error) }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Next,
                     ),
                     shape = RoundedCornerShape(14.dp),
                 )
             }
 
-            // 3. Title
+            // 2. Title
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "3. Title",
+                    text = "2. Title",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -251,10 +138,10 @@ fun ContactUsScreen(
                 )
             }
 
-            // 4. Message
+            // 3. Message
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "4. Message",
+                    text = "3. Message",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -275,7 +162,7 @@ fun ContactUsScreen(
                 )
             }
 
-            // 5. Attachments — rendered directly without an enclosing bordered form box
+            // 4. Attachments
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -287,7 +174,7 @@ fun ContactUsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "5. Attachments",
+                        text = "4. Attachments",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )

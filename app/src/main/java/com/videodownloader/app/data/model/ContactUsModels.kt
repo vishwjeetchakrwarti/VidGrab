@@ -1,16 +1,5 @@
 package com.videodownloader.app.data.model
 
-enum class EmailDomainOption(
-    val label: String,
-    val domainValue: String?,
-) {
-    NONE("Select domain", null),
-    GMAIL("gmail.com", "gmail.com"),
-    OUTLOOK("outlook.com", "outlook.com"),
-    YAHOO("yahoo.com", "yahoo.com"),
-    OTHER("Other", null),
-}
-
 data class ContactAttachment(
     val id: String,
     val uriString: String,

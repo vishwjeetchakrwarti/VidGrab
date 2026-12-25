@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.StatFs
 import android.provider.Settings
+import com.videodownloader.app.data.engine.YtDlpEngine
 import com.videodownloader.app.data.notification.DownloadNotificationManager
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.*
@@ -114,7 +115,10 @@ sealed class UpdateEvent {
  * - Mandatory SHA-256 verification, N_m3u8DL-RE exec probe, atomic staging via EngineBootstrap
  * - APK PackageInstaller flow with signing certificate & versionCode verification
  */
-class UpdateManager(private val context: Context) {
+class UpdateManager(
+    private val context: Context,
+    private val ytDlpEngine: YtDlpEngine,
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences(PREFS_CACHE, Context.MODE_PRIVATE)
@@ -154,15 +158,13 @@ class UpdateManager(private val context: Context) {
         val arch = archInfo
         val lastChecked = prefs.getLong(KEY_LAST_CHECKED_AT, 0L)
         val hasStaged = EngineBootstrap.hasStagedUpdates(context)
-        val bundled = EngineBootstrap.readBundledVersions(context)
         val installedAppVer = runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
-        }.getOrDefault("1.0.0")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.1"
+        }.getOrDefault("1.0.1")
 
         val rows = ComponentId.entries.map { comp ->
             val installed = when (comp) {
-                ComponentId.YT_DLP -> runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
-                    ?.takeIf { it.isNotBlank() } ?: bundled.ytdlpLibrary
+                ComponentId.YT_DLP -> YtDlpEngine.resolveInstalledVersion(context)
                 ComponentId.NEWPIPE -> EngineBootstrap.getInstalledVersion(context, "newpipe")
                 ComponentId.NM3U8DL_RE -> EngineBootstrap.getInstalledVersion(context, "nm3u8dl_re")
                 ComponentId.VIDGRAB -> installedAppVer
@@ -425,11 +427,9 @@ class UpdateManager(private val context: Context) {
         updateRow(ComponentId.YT_DLP) {
             it.copy(stage = RowStage.DOWNLOADING, progressPercent = 15, downloadedBytes = 0L, errorMessage = null)
         }
-        val status = YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel._STABLE)
-        val newVer = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
-            ?: cand?.versionName
-            ?: "latest"
+        val status = ytDlpEngine.updateYtDlp()
+        val newVer = YtDlpEngine.resolveInstalledVersion(context)
+            .ifBlank { cand?.versionName ?: YtDlpEngine.BUNDLED_YTDLP_VERSION }
 
         if (status == YoutubeDL.UpdateStatus.DONE || status == YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE) {
             if (status == YoutubeDL.UpdateStatus.DONE) {
@@ -965,18 +965,7 @@ class UpdateManager(private val context: Context) {
         }
     }
 
-    private fun compareDotNumbers(a: String, b: String): Int {
-        val pa = a.removePrefix("v").split('.').mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
-        val pb = b.removePrefix("v").split('.').mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
-        if (pa.isEmpty() || pb.isEmpty()) return 0
-        val max = maxOf(pa.size, pb.size)
-        for (i in 0 until max) {
-            val va = pa.getOrElse(i) { 0 }
-            val vb = pb.getOrElse(i) { 0 }
-            if (va != vb) return va.compareTo(vb)
-        }
-        return 0
-    }
+    private fun compareDotNumbers(a: String, b: String): Int = YtDlpEngine.compareVersions(a, b)
 
     private fun compareSemVer(a: String, b: String): Int {
         val (aCore, aPre) = splitPre(a)

@@ -8,18 +8,19 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.webkit.WebViewCompat
 import com.videodownloader.app.VideoDownloaderApp
+import com.videodownloader.app.data.analytics.AnalyticsTracker
+import com.videodownloader.app.data.engine.YtDlpEngine
 import com.videodownloader.app.data.model.AppSettings
 import com.videodownloader.app.data.model.SearchEngine
 import com.videodownloader.app.data.storage.StoragePublisher
 import com.videodownloader.app.data.update.EngineBootstrap
 import com.videodownloader.app.data.update.UpdatesUiState
-import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
 data class AboutVersions(
-    val appVersion: String = "1.0.0",
+    val appVersion: String = "1.0.1",
     val appArchitecture: String = "",
     val ytDlpVersion: String = "-",
     val newPipeVersion: String = "-",
@@ -52,10 +53,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             val bundled = EngineBootstrap.readBundledVersions(app)
             val appVer = runCatching {
-                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.0.0"
-            }.getOrDefault("1.0.0")
-            val ytDlpVer = runCatching { YoutubeDL.getInstance().version(app) }
-                .getOrNull()?.takeIf { it.isNotBlank() } ?: bundled.ytdlpLibrary
+                app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.0.1"
+            }.getOrDefault("1.0.1")
+            val ytDlpVer = YtDlpEngine.resolveInstalledVersion(app)
             val archInfo = com.videodownloader.app.data.update.AppArchitectureHelper.inspectInstalledArchitecture(app)
             val newPipeVer = EngineBootstrap.getInstalledVersion(app, "newpipe")
             val nm3u8Ver = if (!archInfo.supportsNativeNm3u8) {
@@ -84,6 +84,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setMultiAudioTrack(enabled: Boolean) {
+        AnalyticsTracker.logMultiAudioToggled(enabled)
         viewModelScope.launch { settingsRepo.setMultiAudioTrack(enabled) }
     }
 

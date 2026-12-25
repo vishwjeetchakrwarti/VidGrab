@@ -73,6 +73,7 @@ data class FetchHandoff(
     val result: FetchResult,
     val initialTab: String? = null, // "VIDEO" or "AUDIO"
     val preselectedStreamId: String? = null,
+    val preselectedAudioIds: List<String> = emptyList(),
     val fromShare: Boolean = false,
     val playlistSessionId: String? = null,
     val playlistEntryId: String? = null,

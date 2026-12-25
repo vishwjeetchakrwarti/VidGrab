@@ -2,6 +2,17 @@
 -keep class com.yausername.** { *; }
 -dontwarn com.yausername.**
 
+# Keep Apache Commons Compress & IO (ZipExtraField subclasses are loaded reflectively by ZipFile/ExtraFieldUtils
+# when youtubedl-android's ZipUtils.unzip extracts libpython.zip.so on first yt-dlp run).
+-keep class org.apache.commons.compress.** { *; }
+-dontwarn org.apache.commons.compress.**
+-keep class org.apache.commons.io.** { *; }
+-dontwarn org.apache.commons.io.**
+
+# Keep Jackson annotations and databind classes used by youtubedl-android mappers.
+-keep class com.fasterxml.jackson.** { *; }
+-dontwarn com.fasterxml.jackson.**
+
 # Keep Room entities/DAOs.
 -keep class com.videodownloader.app.data.local.** { *; }
 

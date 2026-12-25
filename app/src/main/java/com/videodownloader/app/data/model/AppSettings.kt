@@ -23,7 +23,7 @@ data class AppSettings(
     val threadCount: Int = DEFAULT_THREAD_COUNT,          // §4.7 Number of Threads, range 1-32
     val parallelDownloads: Int = DEFAULT_PARALLEL_DOWNLOADS, // Concurrent download slots, range 1-8
     val storageLocationUri: String? = null,               // §4.7 Storage Location (SAF tree URI)
-    val appVersionName: String = "1.0.0",
+    val appVersionName: String = "1.0.1",
     val searchEngine: SearchEngine = SearchEngine.GOOGLE, // §4.7 Browser search engine
     val lastQuickTab: String = "VIDEO",                   // Design §7 remember last used tab
     val notificationPrompted: Boolean = false,            // Design §11 ask on first Download

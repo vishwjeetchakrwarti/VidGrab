@@ -5,10 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.videodownloader.app.VideoDownloaderApp
+import com.videodownloader.app.data.analytics.AnalyticsTracker
 import com.videodownloader.app.data.model.ContactAttachment
 import com.videodownloader.app.data.model.ContactSubmissionResult
-import com.videodownloader.app.data.model.EmailDomainOption
-import com.videodownloader.app.data.repository.ContactUsRepository
 import com.videodownloader.app.data.repository.ContactUsValidator
 import com.videodownloader.app.data.update.AppArchitectureHelper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,15 +18,11 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 data class ContactUsUiState(
-    val username: String = "",
-    val selectedDomain: EmailDomainOption = EmailDomainOption.NONE,
-    val customDomain: String = "",
-    val confirmedEmail: String = "",
+    val email: String = "",
     val title: String = "",
     val message: String = "",
     val attachments: List<ContactAttachment> = emptyList(),
     val emailError: String? = null,
-    val customDomainError: String? = null,
     val titleError: String? = null,
     val messageError: String? = null,
     val attachmentError: String? = null,
@@ -46,8 +41,8 @@ class ContactUsViewModel(application: Application) : AndroidViewModel(applicatio
     private val archInfo by lazy { AppArchitectureHelper.inspectInstalledArchitecture(app) }
     private val appVersion by lazy {
         runCatching {
-            app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.0.0"
-        }.getOrDefault("1.0.0")
+            app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "1.0.1"
+        }.getOrDefault("1.0.1")
     }
 
     private var currentSubmissionId: String = UUID.randomUUID().toString()
@@ -55,41 +50,11 @@ class ContactUsViewModel(application: Application) : AndroidViewModel(applicatio
     private val _state = MutableStateFlow(ContactUsUiState())
     val state: StateFlow<ContactUsUiState> = _state.asStateFlow()
 
-    fun onUsernameChanged(value: String) {
-        val clean = value.replace("\n", "").replace("\r", "")
-        _state.update { cur ->
-            cur.copy(
-                username = clean,
-                confirmedEmail = ContactUsValidator.buildConfirmedEmail(clean, cur.selectedDomain, cur.customDomain),
-                emailError = null,
-                statusBannerMessage = null,
-            )
-        }
-        rotateSubmissionId()
-    }
-
-    fun onDomainSelected(option: EmailDomainOption) {
-        _state.update { cur ->
-            val nextCustom = if (option == EmailDomainOption.OTHER) cur.customDomain else ""
-            cur.copy(
-                selectedDomain = option,
-                customDomain = nextCustom,
-                confirmedEmail = ContactUsValidator.buildConfirmedEmail(cur.username, option, nextCustom),
-                emailError = null,
-                customDomainError = null,
-                statusBannerMessage = null,
-            )
-        }
-        rotateSubmissionId()
-    }
-
-    fun onCustomDomainChanged(value: String) {
+    fun onEmailChanged(value: String) {
         val clean = value.replace("\n", "").replace("\r", "").replace(" ", "")
         _state.update { cur ->
             cur.copy(
-                customDomain = clean,
-                confirmedEmail = ContactUsValidator.buildConfirmedEmail(cur.username, cur.selectedDomain, clean),
-                customDomainError = null,
+                email = clean,
                 emailError = null,
                 statusBannerMessage = null,
             )
@@ -156,9 +121,7 @@ class ContactUsViewModel(application: Application) : AndroidViewModel(applicatio
         if (snapshot.isSubmitting) return
 
         val validation = ContactUsValidator.validateForm(
-            usernameInput = snapshot.username,
-            domainOption = snapshot.selectedDomain,
-            customDomainInput = snapshot.customDomain,
+            email = snapshot.email,
             title = snapshot.title,
             message = snapshot.message,
             attachments = snapshot.attachments,
@@ -167,9 +130,7 @@ class ContactUsViewModel(application: Application) : AndroidViewModel(applicatio
         if (!validation.isValid) {
             _state.update {
                 it.copy(
-                    confirmedEmail = validation.confirmedEmail,
                     emailError = validation.emailError,
-                    customDomainError = validation.customDomainError,
                     titleError = validation.titleError,
                     messageError = validation.messageError,
                     attachmentError = validation.attachmentError,
@@ -181,9 +142,8 @@ class ContactUsViewModel(application: Application) : AndroidViewModel(applicatio
         _state.update {
             it.copy(
                 isSubmitting = true,
-                confirmedEmail = validation.confirmedEmail,
+                email = validation.normalizedEmail,
                 emailError = null,
-                customDomainError = null,
                 titleError = null,
                 messageError = null,
                 attachmentError = null,
@@ -192,9 +152,10 @@ class ContactUsViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
+            // Send identical email and confirmedEmail so the deployed Apps Script backend validates cleanly.
             val res = repository.submitQuery(
-                email = validation.confirmedEmail,
-                confirmedEmail = validation.confirmedEmail,
+                email = validation.normalizedEmail,
+                confirmedEmail = validation.normalizedEmail,
                 title = snapshot.title,
                 message = snapshot.message,
                 attachments = snapshot.attachments,
@@ -205,6 +166,11 @@ class ContactUsViewModel(application: Application) : AndroidViewModel(applicatio
 
             when (res) {
                 is ContactSubmissionResult.Success -> {
+                    AnalyticsTracker.logContactSubmitted(
+                        hasAttachments = snapshot.attachments.isNotEmpty(),
+                        attachmentCount = snapshot.attachments.size,
+                        success = true,
+                    )
                     snapshot.attachments.forEach { repository.deleteStagedAttachment(it) }
                     currentSubmissionId = UUID.randomUUID().toString()
                     _state.value = ContactUsUiState(
@@ -213,6 +179,11 @@ class ContactUsViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
                 is ContactSubmissionResult.Failure -> {
+                    AnalyticsTracker.logContactSubmitted(
+                        hasAttachments = snapshot.attachments.isNotEmpty(),
+                        attachmentCount = snapshot.attachments.size,
+                        success = false,
+                    )
                     // Preserve all user-entered fields and attachments on failure so the user can retry.
                     _state.update {
                         it.copy(

@@ -129,12 +129,15 @@ class BrowserViewModel(
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
     private var currentEngine: SearchEngine = SearchEngine.GOOGLE
+    @Volatile
+    private var settingsLoaded: Boolean = false
     private var observeSessionJob: Job? = null
 
     init {
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { settings ->
                 currentEngine = settings.searchEngine
+                settingsLoaded = true
                 session.syncBlockAdsPref(settings.browserBlockAds)
                 _uiState.update { it.copy(blockAdsEnabled = settings.browserBlockAds) }
             }
@@ -354,7 +357,17 @@ class BrowserViewModel(
         initialUrlHandled = true
         if (!initialUrl.isNullOrBlank()) {
             _uiState.update { it.copy(isAddressEditing = false) }
-            loadInput(initialUrl)
+            if (isLikelyUrl(initialUrl.trim()) || settingsLoaded) {
+                loadInput(initialUrl)
+            } else {
+                viewModelScope.launch {
+                    runCatching { settingsRepo.settingsFlow.first() }.onSuccess {
+                        currentEngine = it.searchEngine
+                        settingsLoaded = true
+                    }
+                    loadInput(initialUrl)
+                }
+            }
         }
     }
 
