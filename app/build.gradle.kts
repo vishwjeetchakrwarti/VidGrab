@@ -5,6 +5,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
+    id("com.google.gms.google-services")
 }
 
 val keystorePropertiesFile = rootProject.file("../../credential/keystore.properties")
@@ -50,8 +51,8 @@ android {
         applicationId = "com.videodownloader.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
         buildConfigField("String", "CONTACT_US_ENDPOINT_URL", "\"$contactUsEndpoint\"")
         buildConfigField("String", "CONTACT_US_APP_TOKEN", "\"$contactUsToken\"")
@@ -202,4 +203,8 @@ dependencies {
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.0")
     // OkHttp for NewPipe's Downloader implementation
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // --- Firebase Analytics (BoM 33.7.0 is the max version compatible with Kotlin 1.9.24 / compileSdk 34) ---
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-analytics")
 }

@@ -1,5 +1,7 @@
 package com.videodownloader.app.data.engine
 
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.downloader.Downloader
@@ -14,10 +16,16 @@ import java.util.concurrent.TimeUnit
 class NewPipeDownloader private constructor() : Downloader() {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 16
+        })
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 
     override fun execute(request: Request): Response {
@@ -40,17 +48,18 @@ class NewPipeDownloader private constructor() : Downloader() {
             else -> builder.method(request.httpMethod(), body?.toRequestBody())
         }
 
-        val okResponse = client.newCall(builder.build()).execute()
-        val responseBody = okResponse.body?.string() ?: ""
-        val latestUrl = okResponse.request.url.toString()
+        return client.newCall(builder.build()).execute().use { okResponse ->
+            val responseBody = okResponse.body?.string() ?: ""
+            val latestUrl = okResponse.request.url.toString()
 
-        return Response(
-            okResponse.code,
-            okResponse.message,
-            okResponse.headers.toMultimap(),
-            responseBody,
-            latestUrl,
-        )
+            Response(
+                okResponse.code,
+                okResponse.message,
+                okResponse.headers.toMultimap(),
+                responseBody,
+                latestUrl,
+            )
+        }
     }
 
     companion object {

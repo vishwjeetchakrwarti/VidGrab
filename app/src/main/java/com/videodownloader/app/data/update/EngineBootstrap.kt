@@ -3,6 +3,7 @@ package com.videodownloader.app.data.update
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import com.videodownloader.app.data.engine.YtDlpEngine
 import com.yausername.youtubedl_android.YoutubeDL
 import org.json.JSONObject
 import java.io.File
@@ -52,7 +53,7 @@ object EngineBootstrap {
                     readCurrentManifestVersion(context, "nm3u8dlre") ?: bundled.nm3u8dlre
                 }
             }
-            else -> bundled.ytdlpLibrary
+            else -> YtDlpEngine.resolveInstalledVersion(context)
         }
     }
 
@@ -118,15 +119,17 @@ object EngineBootstrap {
             prefs.edit().remove(KEY_YTDLP_PENDING_VER).remove(KEY_YTDLP_PREV_VER).apply()
             val ok = runCatching {
                 YoutubeDL.getInstance().init(context)
-                YoutubeDL.getInstance().version(context)?.isNotBlank() == true
+                val ytdlpBin = File(context.noBackupFilesDir, YtDlpEngine.YTDLP_RELATIVE_BIN)
+                YtDlpEngine.readCachedYtDlpVersion(ytdlpBin) != null
             }.getOrDefault(false)
             if (ok) {
                 applied += "yt-dlp" to ytdlpPending
             } else {
-                // Roll back by deleting library's updated yt-dlp folder (§8.1 / §8.4)
+                // Roll back by deleting library's updated yt-dlp folder and stale version prefs (§8.1 / §8.4)
                 runCatching {
-                    File(context.noBackupFilesDir, "youtubedl-android/packages/yt-dlp").deleteRecursively()
+                    File(context.noBackupFilesDir, YtDlpEngine.YTDLP_RELATIVE_DIR).deleteRecursively()
                 }
+                YtDlpEngine.clearYtDlpVersionPrefs(context)
                 rolledBack += "yt-dlp" to ytdlpPrev
             }
         }

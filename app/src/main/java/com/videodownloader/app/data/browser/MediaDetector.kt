@@ -750,15 +750,22 @@ class MediaDetector(
 
         /** §3.5 Handoff table: constructs exact router headers for a CapturedVideo entry. */
         fun buildRouterHeaders(entry: CapturedVideo, forceBrowserCookies: Boolean = false): RequestHeaders {
-            if (!forceBrowserCookies && entry.kind == CaptureKind.PAGE && isNewPipeStreamPage(entry.url)) {
+            val isNewPipePage = entry.kind == CaptureKind.PAGE && isNewPipeStreamPage(entry.url)
+            if (!forceBrowserCookies && isNewPipePage) {
                 return RequestHeaders()
             }
             val decrypted = HeaderEncryption.decrypt(entry.headersEnc)
             if (entry.kind == CaptureKind.PAGE) {
+                val cookie = if (forceBrowserCookies || decrypted["Cookie"].isNullOrBlank()) {
+                    BrowserCookieHelper.extractWebViewCookies(entry.url, decrypted["Cookie"])
+                } else {
+                    decrypted["Cookie"]
+                }
                 return RequestHeaders(
                     referer = decrypted["Referer"] ?: entry.pageUrl,
-                    userAgent = decrypted["User-Agent"],
-                    cookie = decrypted["Cookie"],
+                    // For YouTube yt-dlp Innertube clients (tv_downgraded/web), keep client default UA unless explicit
+                    userAgent = if (isNewPipePage) null else decrypted["User-Agent"],
+                    cookie = cookie,
                 )
             }
             return RequestHeaders(
@@ -769,6 +776,15 @@ class MediaDetector(
                 custom = decrypted.filterKeys {
                     it !in setOf("Origin", "Referer", "User-Agent", "Cookie")
                 }.map { CustomHeader(it.key, it.value) }
+            )
+        }
+
+        fun buildRouterHeadersForUrl(url: String, pageUrl: String, forceBrowserCookies: Boolean): RequestHeaders {
+            if (!forceBrowserCookies) return RequestHeaders()
+            val cookie = BrowserCookieHelper.extractWebViewCookies(url)
+            return RequestHeaders(
+                referer = pageUrl.ifBlank { url },
+                cookie = cookie,
             )
         }
 

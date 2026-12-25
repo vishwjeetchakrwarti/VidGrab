@@ -56,6 +56,28 @@ class FfmpegRemuxer(private val appContext: Context) {
                 }
             }
 
+            if (isRunningTranslatedArm(appContext)) {
+                if (inputPaths.size == 2 && !outContainer.equals("mkv", ignoreCase = true)) {
+                    val muxedFallback = File(outputDir, "${outputFile.nameWithoutExtension}_mux.mp4")
+                    if (remuxWithMediaMuxer(inputPaths[0], inputPaths[1], muxedFallback)) {
+                        inputPaths.forEach { path -> runCatching { File(path).delete() } }
+                        return@withContext DownloadOutcome.Success(muxedFallback.absolutePath)
+                    }
+                    runCatching { if (muxedFallback.exists()) muxedFallback.delete() }
+                }
+                if (inputPaths.size == 1) {
+                    val single = File(inputPaths.first())
+                    if (single.exists() && single.length() > 0L) {
+                        val fallbackFile = File(outputDir, "$cleanTitle.${single.extension}")
+                        single.renameTo(fallbackFile)
+                        return@withContext DownloadOutcome.Success(fallbackFile.absolutePath)
+                    }
+                }
+                return@withContext DownloadOutcome.Failure(
+                    "Remuxing this container requires native FFmpeg (unsupported under ARM64 translation on x86_64 emulator)"
+                )
+            }
+
             runCatching { com.yausername.ffmpeg.FFmpeg.getInstance().init(appContext) }
             val args = mutableListOf(binaryPath, "-y")
             inputPaths.forEach { 

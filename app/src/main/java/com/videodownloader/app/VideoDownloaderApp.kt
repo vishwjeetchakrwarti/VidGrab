@@ -5,6 +5,7 @@ import android.content.ComponentCallbacks2
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.videodownloader.app.data.analytics.AnalyticsTracker
 import com.videodownloader.app.data.browser.AdBlocker
 import com.videodownloader.app.data.browser.CapturedVideoDao
 import com.videodownloader.app.data.engine.DownloadRouter
@@ -75,6 +76,8 @@ class VideoDownloaderApp : Application() {
         // §8.4 EngineBootstrap runs BEFORE any engine initializes
         EngineBootstrap.applyStagedOnBoot(this)
 
+        AnalyticsTracker.init(this)
+
         registerNotificationChannels(this)
 
         database = Room.databaseBuilder(this, DownloadDatabase::class.java, "downloads.db")
@@ -84,17 +87,17 @@ class VideoDownloaderApp : Application() {
         downloadRepository = DownloadRepository(database.downloadDao())
         settingsRepository = SettingsRepository(this)
         contactUsRepository = ContactUsRepository(this)
-        updateManager = com.videodownloader.app.data.update.UpdateManager(this)
+        ytDlpEngine = YtDlpEngine(this)
+        updateManager = com.videodownloader.app.data.update.UpdateManager(this, ytDlpEngine)
         adBlocker = AdBlocker.get(this)
 
         applicationScope.launch(Dispatchers.IO) {
             adBlocker.initAsync()
         }
 
-        ytDlpEngine = YtDlpEngine(this)
         val n3u8Engine = N3u8DlEngine(this)
         val newPipeEngine = NewPipeEngine(this)
-        playlistEngine = PlaylistEngine(this, ytDlpEngine, n3u8Engine)
+        playlistEngine = PlaylistEngine(this, ytDlpEngine, n3u8Engine, newPipeEngine)
         downloadRouter = DownloadRouter(this, ytDlpEngine, n3u8Engine, FfmpegRemuxer(this), newPipeEngine)
 
         applicationScope.launch(Dispatchers.IO) {

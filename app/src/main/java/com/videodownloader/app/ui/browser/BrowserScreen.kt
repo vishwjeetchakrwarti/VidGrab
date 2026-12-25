@@ -55,6 +55,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.videodownloader.app.data.browser.BrowserCookieHelper
 import com.videodownloader.app.data.browser.CaptureKind
 import com.videodownloader.app.data.browser.CapturedVideo
 import com.videodownloader.app.data.browser.MediaDetector
@@ -199,12 +200,18 @@ fun BrowserScreen(
         }
     }
 
-    fun resolveForQuickSheet(entry: CapturedVideo?, pageUrl: String, forceCookies: Boolean = false, forceDirect: Boolean = false) {
+    fun resolveForQuickSheet(
+        entry: CapturedVideo?,
+        pageUrl: String,
+        forceCookies: Boolean = false,
+        forceDirect: Boolean = false,
+        autoRetriedCookies: Boolean = false,
+    ) {
         val urlToFetch = entry?.url ?: pageUrl
         val headers = if (entry != null) {
             MediaDetector.buildRouterHeaders(entry, forceBrowserCookies = forceCookies)
         } else {
-            RequestHeaders()
+            MediaDetector.buildRouterHeadersForUrl(urlToFetch, pageUrl, forceBrowserCookies = forceCookies)
         }
         if (!forceDirect && PlaylistEngine.isPlaylistUrl(urlToFetch)) {
             viewModel.closeQuickSheet()
@@ -231,10 +238,32 @@ fun BrowserScreen(
                     onNavigateToPlaylistFetchResults(session.id)
                 }
                 is RouteResult.Fetched -> {
-                    val resultWithHeaders = res.result.copy(headers = headers)
+                    val mergedHeaders = if (res.result.headers.hasAuthOrCookie() || !res.result.headers.userAgent.isNullOrBlank()) {
+                        res.result.headers
+                    } else {
+                        headers
+                    }
+                    val resultWithHeaders = res.result.copy(headers = mergedHeaders)
                     viewModel.setQuickResult(resultWithHeaders, null)
                     if (entry == null) {
                         viewModel.recordManualPageFetch(pageUrl, resultWithHeaders)
+                    }
+                }
+                is RouteResult.PermanentError -> {
+                    if (res.isSignInOrAgeGate &&
+                        !forceCookies &&
+                        !autoRetriedCookies &&
+                        BrowserCookieHelper.hasAuthCookiesForUrl(urlToFetch)
+                    ) {
+                        resolveForQuickSheet(
+                            entry = entry,
+                            pageUrl = pageUrl,
+                            forceCookies = true,
+                            forceDirect = forceDirect,
+                            autoRetriedCookies = true,
+                        )
+                    } else {
+                        viewModel.setQuickResult(null, res)
                     }
                 }
                 else -> {
@@ -623,7 +652,7 @@ fun BrowserScreen(
         val entry = quickSheet.targetEntry
         val sheetUrl = quickSheet.targetUrl ?: uiState.url
         val host = entry?.host ?: runCatching { Uri.parse(sheetUrl).host }.getOrNull().orEmpty()
-        val isNewPipeEntry = entry?.kind == CaptureKind.PAGE && MediaDetector.isNewPipeStreamPage(entry.url)
+        val isNewPipeEntry = MediaDetector.isNewPipeStreamPage(sheetUrl)
         val activeTab = if (quickSheet.selectedTabName == QuickTab.AUDIO.name) QuickTab.AUDIO else QuickTab.VIDEO
 
         QuickDownloadSheet(
@@ -644,32 +673,29 @@ fun BrowserScreen(
                 viewModel.setQuickSelection(tabName = tab.name)
                 coroutineScope.launch { app.settingsRepository.setLastQuickTab(tab.name) }
             },
-            onDownload = { stream, result ->
+            onDownload = { selection, outputContainer, result ->
                 viewModel.closeQuickSheet()
                 val item = DownloadItem(
                     id = UUID.randomUUID().toString(),
                     title = result.pageTitle ?: entry?.displayTitle ?: "Video",
                     thumbnailUrl = result.thumbnailUrl ?: entry?.posterUrl,
                     sourceUrl = sheetUrl,
-                    selection = StreamSelection(
-                        mix = stream.takeIf { it.kind == StreamKind.MIX },
-                        video = stream.takeIf { it.kind == StreamKind.VIDEO_ONLY },
-                        audio = listOfNotNull(stream.takeIf { it.kind == StreamKind.AUDIO_ONLY }),
-                    ),
+                    selection = selection,
                     headers = result.headers,
                     status = DownloadStatus.QUEUED,
-                    outputContainer = stream.container,
+                    outputContainer = outputContainer,
                     durationMs = result.durationMs ?: entry?.durationMs,
                 )
                 startDownload(item)
             },
-            onMoreOptions = { tab, chosenStream, result ->
+            onMoreOptions = { tab, chosenStream, selectedAudioIds, result ->
                 viewModel.setQuickSelection(tabName = tab.name, streamId = chosenStream?.id)
                 onNavigateToFetchResults(
                     FetchHandoff(
                         result = result,
                         initialTab = tab.name,
                         preselectedStreamId = chosenStream?.id,
+                        preselectedAudioIds = selectedAudioIds,
                         fromShare = false,
                     )
                 )

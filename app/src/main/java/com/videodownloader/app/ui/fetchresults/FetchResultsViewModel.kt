@@ -31,33 +31,62 @@ class FetchResultsViewModel : ViewModel() {
         val res = handoff.result
         val fromAudio = handoff.initialTab == "AUDIO"
         val preId = handoff.preselectedStreamId
+        val preAudioIds = handoff.preselectedAudioIds
+        val matchedPreAudios = if (preAudioIds.isNotEmpty()) {
+            val picked = preAudioIds.mapNotNull { id -> res.audioOnlyStreams.firstOrNull { it.id == id } }
+            if (multiAudioEnabled) picked else picked.take(1)
+        } else {
+            emptyList()
+        }
 
         val matchedVideoOnly = if (!fromAudio && !preId.isNullOrBlank()) {
             res.videoOnlyStreams.firstOrNull { it.id == preId }
         } else {
             null
         }
+        val defaultAudioId = pickPreferredDefaultAudio(res.audioOnlyStreams)?.id
+        val userChoseNonDefaultAudio = matchedPreAudios.size > 1 ||
+            (matchedPreAudios.size == 1 && defaultAudioId != null && matchedPreAudios.first().id != defaultAudioId)
         val matchedMix = if (!fromAudio && matchedVideoOnly == null) {
             res.mixStreams.firstOrNull { it.id == preId } ?: res.mixStreams.firstOrNull()
         } else {
             null
         }
 
-        val preferredAudio = pickPreferredDefaultAudio(res.audioOnlyStreams)
+        val preferredAudio = matchedPreAudios.firstOrNull() ?: pickPreferredDefaultAudio(res.audioOnlyStreams)
 
         val initialSelection = when {
             fromAudio -> {
-                val chosenAudio = res.audioOnlyStreams.firstOrNull { it.id == preId } ?: preferredAudio
+                val chosenAudios = if (matchedPreAudios.isNotEmpty()) {
+                    matchedPreAudios
+                } else {
+                    listOfNotNull(res.audioOnlyStreams.firstOrNull { it.id == preId } ?: preferredAudio)
+                }
                 StreamSelection(
                     mix = null,
-                    audio = listOfNotNull(chosenAudio),
+                    audio = chosenAudios,
                 )
             }
             matchedVideoOnly != null -> {
                 StreamSelection(
                     mix = null,
                     video = matchedVideoOnly,
-                    audio = listOfNotNull(preferredAudio),
+                    audio = if (matchedPreAudios.isNotEmpty()) matchedPreAudios else listOfNotNull(preferredAudio),
+                )
+            }
+            matchedMix != null && userChoseNonDefaultAudio -> {
+                val voMatch = if (matchedMix.isSynthesized) {
+                    val vId = matchedMix.id.removePrefix("synth_").substringBefore(":::")
+                    res.videoOnlyStreams.firstOrNull { it.id == vId }
+                } else {
+                    res.videoOnlyStreams
+                        .filter { it.effectiveResolutionPx == matchedMix.effectiveResolutionPx && it.effectiveResolutionPx > 0 }
+                        .maxByOrNull { it.bitrateBps }
+                }
+                StreamSelection(
+                    mix = null,
+                    video = voMatch ?: matchedMix,
+                    audio = matchedPreAudios,
                 )
             }
             matchedMix != null -> {
@@ -67,7 +96,7 @@ class FetchResultsViewModel : ViewModel() {
                 StreamSelection(
                     mix = null,
                     video = res.videoOnlyStreams.first(),
-                    audio = listOfNotNull(preferredAudio),
+                    audio = if (matchedPreAudios.isNotEmpty()) matchedPreAudios else listOfNotNull(preferredAudio),
                 )
             }
             else -> StreamSelection()

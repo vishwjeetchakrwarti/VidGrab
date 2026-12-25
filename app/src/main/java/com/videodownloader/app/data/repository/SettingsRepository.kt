@@ -51,8 +51,8 @@ class SettingsRepository(private val context: Context) {
         } ?: SponsorBlockMode.RECOMMENDED
         val sbCustom = parseSponsorBlockCustom(prefs[Keys.SPONSORBLOCK_CUSTOM])
         val versionName = runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
-        }.getOrDefault("1.0.0")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.1"
+        }.getOrDefault("1.0.1")
 
         AppSettings(
             darkThemeEnabled = prefs[Keys.DARK_THEME] ?: false,

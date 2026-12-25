@@ -160,8 +160,8 @@ class DownloadRouter(
 
     companion object {
         private const val TAG = "DownloadRouter"
-        private const val N3U8_PARSE_TIMEOUT_MS = 30_000L
-        private const val NEWPIPE_PARSE_TIMEOUT_MS = 20_000L
+        private const val N3U8_PARSE_TIMEOUT_MS = 35_000L
+        private const val NEWPIPE_PARSE_TIMEOUT_MS = 40_000L
         private const val YTDLP_PARSE_TIMEOUT_MS = 60_000L
 
         fun expandStreamsForSelection(selection: StreamSelection): List<StreamFormat> {
@@ -273,7 +273,11 @@ class DownloadRouter(
                 m.contains("502") ||
                 m.contains("503") ||
                 m.contains("504") ||
-                m.contains("unable to download webpage")
+                m.contains("unable to download webpage") ||
+                m.contains("incompleteread") ||
+                m.contains("incomplete read") ||
+                m.contains("record layer failure") ||
+                m.contains("sslerror")
         }
 
         fun classifyErrorMessage(rawMessage: String): RouteResult {
@@ -284,12 +288,19 @@ class DownloadRouter(
             if (m.contains("unsupported url")) {
                 return RouteResult.UnrecognizedLink
             }
-            val isSignInOrAge = Regex("\\b(sign[- ]?in|login|cookies?)\\b").containsMatchIn(m) ||
+            val isSignInOrAge = Regex("\\b(sign[- ]?in|login|cookies?|logged[- ]?in|anonymously)\\b").containsMatchIn(m) ||
                 Regex("\\bage[- ]?(restricted|gated|verif(y|ication)|check)\\b").containsMatchIn(m) ||
                 Regex("\\b(confirm|verify) your age\\b").containsMatchIn(m) ||
-                m.contains("confirm you're not a bot")
+                m.contains("confirm you're not a bot") ||
+                m.contains("members-only") ||
+                m.contains("members of the channel") ||
+                m.contains("channel's members") ||
+                m.contains("join this channel") ||
+                m.contains("youtube music premium")
             val isPermanent = isSignInOrAge ||
                 m.contains("private video") ||
+                m.contains("paid video") ||
+                m.contains("requires payment") ||
                 Regex("\\bgeo[- ]?(blocked|restricted)\\b").containsMatchIn(m) ||
                 m.contains("not available in your country") ||
                 Regex("\\b(removed|unavailable|drm|widevine|copyright)\\b").containsMatchIn(m)
@@ -435,8 +446,12 @@ class DownloadRouter(
             withTimeout(YTDLP_PARSE_TIMEOUT_MS) {
                 ytDlpEngine.extract(url, headers)
             }
-        } catch (e: Exception) {
-            classifyException(e)
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            classifyThrowable(e)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            classifyThrowable(e)
         }
 
         if (ytResult is RouteResult.Fetched && ytResult.hasStreams()) {
@@ -484,8 +499,12 @@ class DownloadRouter(
             withTimeout(YTDLP_PARSE_TIMEOUT_MS) {
                 ytDlpEngine.extract(url, headers)
             }
-        } catch (e: Exception) {
-            classifyException(e)
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            classifyThrowable(e)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            classifyThrowable(e)
         }
 
         if (ytResult is RouteResult.Fetched && ytResult.hasStreams()) {
@@ -518,8 +537,12 @@ class DownloadRouter(
                 withTimeout(YTDLP_PARSE_TIMEOUT_MS) {
                     ytDlpEngine.extract(url, headers)
                 }
-            } catch (e: Exception) {
-                classifyException(e)
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                classifyThrowable(e)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                classifyThrowable(e)
             }
 
             if (lastResult is RouteResult.Fetched && lastResult.hasStreams()) {
@@ -612,7 +635,9 @@ class DownloadRouter(
         }
     }
 
-    private fun classifyException(e: Exception): RouteResult {
+    private fun classifyException(e: Exception): RouteResult = classifyThrowable(e)
+
+    private fun classifyThrowable(e: Throwable): RouteResult {
         if (!isNetworkAvailable()) return RouteResult.NoInternet
         return when (e) {
             is UnknownHostException, is ConnectException -> {
@@ -672,6 +697,30 @@ class DownloadRouter(
                         PlaylistStreamCache.put(item.sourceUrl, fetched!!)
                     } else if (n3Res is RouteResult.PermanentError) {
                         return DownloadOutcome.Skipped("Video unavailable")
+                    }
+                }
+                if (fetched == null && !item.headers.hasAuthOrCookie() && isNewPipeSupported(item.sourceUrl)) {
+                    val npRes = try {
+                        withTimeout(NEWPIPE_PARSE_TIMEOUT_MS) {
+                            newPipeEngine.extract(item.sourceUrl, item.headers)
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (e is kotlinx.coroutines.TimeoutCancellationException) classifyThrowable(e) else throw e
+                    } catch (e: Exception) {
+                        classifyException(e)
+                    }
+                    if (npRes is RouteResult.Fetched && npRes.hasStreams()) {
+                        val raw = npRes.result.reportedStreamCount
+                        val synth = synthesizeMixStreams(
+                            npRes.result.videoOnlyStreams,
+                            npRes.result.audioOnlyStreams,
+                            npRes.result.mixStreams,
+                            multiAudioEnabled = settings.multiAudioTrackEnabled,
+                        )
+                        fetched = npRes.result.copy(mixStreams = synth, rawStreamCount = raw)
+                        PlaylistStreamCache.put(item.sourceUrl, fetched!!)
+                    } else {
+                        lastErr = npRes
                     }
                 }
                 if (fetched == null) {
@@ -1086,9 +1135,12 @@ class DownloadRouter(
                         val rawItag = st.id.split('_').getOrNull(4)?.takeIf { it.all(Char::isDigit) }
                             ?: st.id.substringAfterLast('_')
                         val lang = st.languageTag?.takeIf { it.isNotBlank() && !it.equals("und", true) }
-                        if (lang != null) "$rawItag[language=$lang]/$rawItag" else rawItag
+                        if (lang != null) "$rawItag[language=$lang]/$rawItag/bestaudio[language=$lang]/bestaudio"
+                        else "$rawItag/bestaudio"
                     } else if (st.id.startsWith("np_")) {
-                        st.id.substringAfterLast('_')
+                        val rawItag = st.id.substringAfterLast('_')
+                        val h = st.effectiveResolutionPx
+                        if (h > 0) "$rawItag/bestvideo[height<=?$h]/bestvideo" else "$rawItag/bestvideo"
                     } else {
                         st.id
                     }
@@ -1107,7 +1159,10 @@ class DownloadRouter(
                         npRes
                     } else if (!isDirectTag && isYouTubeVideoUrl(sourceUrl) && !stream.id.startsWith("hls_") && !stream.id.startsWith("rep_")) {
                         val fmtSel = extractNpFormatId(stream)
-                        ytDlpEngine.downloadFromPage(downloadId, sourceUrl, stream, headers, outputDir, threadCount, formatOverride = fmtSel, onProgress = streamProgressCb)
+                        val ytRes = ytDlpEngine.downloadFromPage(downloadId, sourceUrl, stream, headers, outputDir, threadCount, formatOverride = fmtSel, onProgress = streamProgressCb)
+                        if (ytRes is EngineDownloadResult.Success) ytRes
+                        else if (npRes is EngineDownloadResult.Failure && isExpiredHttpError(npRes.message)) npRes
+                        else ytRes
                     } else if (!isDirectTag && stream.id.startsWith("np_")) {
                         val ytRes = ytDlpEngine.downloadDirect(downloadId, stream, headers, outputDir, threadCount, streamProgressCb)
                         if (ytRes is EngineDownloadResult.Success) ytRes else npRes

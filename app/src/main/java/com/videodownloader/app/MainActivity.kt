@@ -28,6 +28,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.videodownloader.app.data.analytics.AnalyticsTracker
 import com.videodownloader.app.data.model.AppSettings
 import com.videodownloader.app.data.model.DownloadStatus
 import com.videodownloader.app.data.update.EngineBootstrap
@@ -116,6 +117,12 @@ private fun AppScaffold(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(currentRoute) {
+        if (!currentRoute.isNullOrBlank()) {
+            AnalyticsTracker.logScreenView(currentRoute.substringBefore('?').substringBefore('/'))
+        }
+    }
 
     val downloads by app.downloadRepository.allItems.collectAsState(initial = emptyList())
     val activeCount = remember(downloads) {

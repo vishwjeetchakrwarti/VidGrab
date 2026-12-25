@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.videodownloader.app.data.browser.BrowserCookieHelper
 import com.videodownloader.app.data.browser.CaptureKind
 import com.videodownloader.app.data.browser.CapturedVideo
 import com.videodownloader.app.data.browser.MediaDetector
@@ -149,7 +150,12 @@ fun DetectedVideosScreen(
         }
     )
 
-    fun resolveEntry(entry: CapturedVideo, forceCookies: Boolean = false, forceDirect: Boolean = false) {
+    fun resolveEntry(
+        entry: CapturedVideo,
+        forceCookies: Boolean = false,
+        forceDirect: Boolean = false,
+        autoRetriedCookies: Boolean = false,
+    ) {
         sheetViewModel.setLoading(true)
         coroutineScope.launch {
             val headers = MediaDetector.buildRouterHeaders(entry, forceBrowserCookies = forceCookies)
@@ -162,7 +168,30 @@ fun DetectedVideosScreen(
                 sponsorBlockEnabled = settings.sponsorBlockEnabled,
                 onRetry = { a, m -> sheetViewModel.setRetry(a, m) }
             )) {
-                is RouteResult.Fetched -> sheetViewModel.setResult(res.result.copy(headers = headers), null)
+                is RouteResult.Fetched -> {
+                    val mergedHeaders = if (res.result.headers.hasAuthOrCookie() || !res.result.headers.userAgent.isNullOrBlank()) {
+                        res.result.headers
+                    } else {
+                        headers
+                    }
+                    sheetViewModel.setResult(res.result.copy(headers = mergedHeaders), null)
+                }
+                is RouteResult.PermanentError -> {
+                    if (res.isSignInOrAgeGate &&
+                        !forceCookies &&
+                        !autoRetriedCookies &&
+                        BrowserCookieHelper.hasAuthCookiesForUrl(entry.url)
+                    ) {
+                        resolveEntry(
+                            entry = entry,
+                            forceCookies = true,
+                            forceDirect = forceDirect,
+                            autoRetriedCookies = true,
+                        )
+                    } else {
+                        sheetViewModel.setResult(null, res)
+                    }
+                }
                 else -> sheetViewModel.setResult(null, res)
             }
         }
@@ -293,32 +322,29 @@ fun DetectedVideosScreen(
                 sheetViewModel.setSelection(tabName = tab.name)
                 coroutineScope.launch { app.settingsRepository.setLastQuickTab(tab.name) }
             },
-            onDownload = { stream, result ->
+            onDownload = { selection, outputContainer, result ->
                 sheetViewModel.dismiss()
                 val item = DownloadItem(
                     id = UUID.randomUUID().toString(),
                     title = result.pageTitle ?: entry.displayTitle,
                     thumbnailUrl = result.thumbnailUrl ?: entry.posterUrl,
                     sourceUrl = entry.url,
-                    selection = StreamSelection(
-                        mix = stream.takeIf { it.kind == StreamKind.MIX },
-                        video = stream.takeIf { it.kind == StreamKind.VIDEO_ONLY },
-                        audio = listOfNotNull(stream.takeIf { it.kind == StreamKind.AUDIO_ONLY }),
-                    ),
+                    selection = selection,
                     headers = result.headers,
                     status = DownloadStatus.QUEUED,
-                    outputContainer = stream.container,
+                    outputContainer = outputContainer,
                     durationMs = result.durationMs ?: entry.durationMs,
                 )
                 startDownload(item)
             },
-            onMoreOptions = { tab, chosenStream, result ->
+            onMoreOptions = { tab, chosenStream, selectedAudioIds, result ->
                 sheetViewModel.setSelection(tabName = tab.name, streamId = chosenStream?.id)
                 onNavigateToFetchResults(
                     FetchHandoff(
                         result = result,
                         initialTab = tab.name,
                         preselectedStreamId = chosenStream?.id,
+                        preselectedAudioIds = selectedAudioIds,
                         fromShare = false,
                     )
                 )

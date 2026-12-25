@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.videodownloader.app.VideoDownloaderApp
+import com.videodownloader.app.data.analytics.AnalyticsTracker
 import com.videodownloader.app.data.model.DownloadItem
 import com.videodownloader.app.data.storage.StoragePublisher
 import com.videodownloader.app.service.DownloadForegroundService
@@ -73,7 +74,22 @@ fun rememberBatchDownloadStarter(
     fun proceedWithEnqueue(items: List<DownloadItem>) {
         if (items.isEmpty()) return
         scope.launch {
-            items.forEach { app.downloadRepository.upsert(it) }
+            items.forEach { item ->
+                app.downloadRepository.upsert(item)
+                val mode = when {
+                    item.selection.mix != null -> "mix"
+                    item.selection.video != null && item.selection.audio.isNotEmpty() -> "video_audio"
+                    item.selection.video != null -> "video_only"
+                    else -> "audio_only"
+                }
+                AnalyticsTracker.logDownloadStarted(
+                    origin = if (items.size > 1) "playlist" else if (!item.playlistTitle.isNullOrBlank()) "playlist" else "single",
+                    mode = mode,
+                    container = item.outputContainer,
+                    multiAudioCount = item.selection.audio.size,
+                    url = item.sourceUrl,
+                )
+            }
             val svcIntent = Intent(context, DownloadForegroundService::class.java).apply {
                 action = DownloadForegroundService.ACTION_START_QUEUE
             }

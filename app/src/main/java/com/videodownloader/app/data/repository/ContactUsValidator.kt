@@ -1,14 +1,12 @@
 package com.videodownloader.app.data.repository
 
 import com.videodownloader.app.data.model.ContactAttachment
-import com.videodownloader.app.data.model.EmailDomainOption
 import java.util.Locale
 
 data class ContactFormValidation(
     val isValid: Boolean,
     val emailError: String? = null,
-    val customDomainError: String? = null,
-    val confirmedEmail: String = "",
+    val normalizedEmail: String = "",
     val titleError: String? = null,
     val messageError: String? = null,
     val attachmentError: String? = null,
@@ -54,65 +52,23 @@ object ContactUsValidator {
     private val TLD_REGEX =
         Regex("^(?:[A-Za-z]{2,24}|xn--[A-Za-z0-9]{2,59})$")
 
-    fun resolveDomain(domainOption: EmailDomainOption, customDomainInput: String): String =
-        when (domainOption) {
-            EmailDomainOption.NONE -> ""
-            EmailDomainOption.OTHER -> customDomainInput.trim().removePrefix("@").lowercase(Locale.US)
-            else -> domainOption.domainValue.orEmpty()
-        }
-
-    fun buildConfirmedEmail(
-        usernameInput: String,
-        domainOption: EmailDomainOption,
-        customDomainInput: String,
-    ): String {
-        val local = usernameInput.trim()
-        val domain = resolveDomain(domainOption, customDomainInput)
-        if (local.isBlank() || domain.isBlank()) return ""
-        return "$local@$domain"
-    }
-
-    fun validateUsername(usernameInput: String): String? {
-        val local = usernameInput.trim()
-        if (local.isEmpty()) return "Enter your email username."
-        if (local.contains('@')) return "Enter only the username before @, then pick a domain."
-        if (local.length > 64) return "Email username is too long."
-        if (local.startsWith('.') || local.endsWith('.') || local.contains("..")) {
-            return "Invalid characters in email username."
-        }
-        if (!LOCAL_PART_REGEX.matches(local)) {
-            return "Email username contains unsupported characters."
-        }
-        return null
-    }
-
-    fun validateDomain(domainOption: EmailDomainOption, customDomainInput: String): String? {
-        if (domainOption == EmailDomainOption.NONE) return "Select an email domain."
-        val domain = resolveDomain(domainOption, customDomainInput)
-        if (domain.isEmpty()) return "Enter a custom email domain."
-        if (domain.length > 253 || !DOMAIN_REGEX.matches(domain)) {
-            return "Enter a valid domain such as example.com."
-        }
-        val tld = domain.substringAfterLast('.')
-        if (!TLD_REGEX.matches(tld)) {
-            return "Enter a valid top-level domain."
-        }
-        return null
-    }
-
     fun validateEmail(fullEmail: String): String? {
         val trimmed = fullEmail.trim()
-        if (trimmed.isEmpty()) return "Confirmed email address is required."
+        if (trimmed.isEmpty()) return "Enter your email address."
         if (trimmed.length > 254) return "Email address exceeds 254 characters."
         val atIndex = trimmed.indexOf('@')
         if (atIndex <= 0 || atIndex != trimmed.lastIndexOf('@') || atIndex == trimmed.lastIndex) {
-            return "Enter a valid email address."
+            return "Enter a valid email address (e.g. name@example.com)."
         }
         val local = trimmed.substring(0, atIndex)
-        val domain = trimmed.substring(atIndex + 1)
-        validateUsername(local)?.let { return it }
+        val domain = trimmed.substring(atIndex + 1).lowercase(Locale.US)
+        if (local.length > 64 || local.startsWith('.') || local.endsWith('.') || local.contains("..") ||
+            !LOCAL_PART_REGEX.matches(local)
+        ) {
+            return "Enter a valid email address."
+        }
         if (domain.length > 253 || !DOMAIN_REGEX.matches(domain)) {
-            return "Enter a valid email domain."
+            return "Enter a valid email domain (e.g. example.com)."
         }
         val tld = domain.substringAfterLast('.')
         if (!TLD_REGEX.matches(tld)) {
@@ -122,20 +78,13 @@ object ContactUsValidator {
     }
 
     fun validateForm(
-        usernameInput: String,
-        domainOption: EmailDomainOption,
-        customDomainInput: String,
+        email: String,
         title: String,
         message: String,
         attachments: List<ContactAttachment>,
     ): ContactFormValidation {
-        val userErr = validateUsername(usernameInput)
-        val domErr = validateDomain(domainOption, customDomainInput)
-        val customErr = if (domainOption == EmailDomainOption.OTHER) domErr else null
-        val emailErr = userErr ?: if (domainOption != EmailDomainOption.OTHER) domErr else null
-
-        val confirmed = buildConfirmedEmail(usernameInput, domainOption, customDomainInput)
-        val confirmedErr = if (emailErr == null && customErr == null) validateEmail(confirmed) else null
+        val trimmedEmail = email.trim()
+        val emailErr = validateEmail(trimmedEmail)
 
         val trimmedTitle = title.trim()
         val titleErr = when {
@@ -158,21 +107,16 @@ object ContactUsValidator {
             else -> null
         }
 
-        val finalEmailErr = emailErr ?: if (domainOption != EmailDomainOption.OTHER) confirmedErr else null
-        val finalCustomErr = customErr ?: if (domainOption == EmailDomainOption.OTHER) confirmedErr else null
-
-        val valid = finalEmailErr == null &&
-            finalCustomErr == null &&
+        val valid = emailErr == null &&
             titleErr == null &&
             msgErr == null &&
             attachErr == null &&
-            confirmed.isNotBlank()
+            trimmedEmail.isNotBlank()
 
         return ContactFormValidation(
             isValid = valid,
-            emailError = finalEmailErr,
-            customDomainError = finalCustomErr,
-            confirmedEmail = confirmed,
+            emailError = emailErr,
+            normalizedEmail = trimmedEmail,
             titleError = titleErr,
             messageError = msgErr,
             attachmentError = attachErr,

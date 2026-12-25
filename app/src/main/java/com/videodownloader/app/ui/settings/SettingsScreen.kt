@@ -204,7 +204,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Allow more than one audio track in Fetch Results and Mix",
+                            text = "Allow more than one audio track in Quick Download and Fetch Results",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

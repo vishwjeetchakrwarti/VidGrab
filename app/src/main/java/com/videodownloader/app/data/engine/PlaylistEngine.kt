@@ -142,12 +142,48 @@ class PlaylistEngine(
     private val context: Context,
     private val ytDlpEngine: YtDlpEngine,
     private val n3u8Engine: N3u8DlEngine,
+    private val newPipeEngine: NewPipeEngine,
 ) {
     companion object {
         private const val TAG = "PlaylistEngine"
         private const val MAX_ENTRIES = 500
         private const val ANALYSIS_CONCURRENCY = 3
-        private const val ANALYSIS_TIMEOUT_MS = 30_000L
+        private const val NEWPIPE_ANALYSIS_CONCURRENCY = 8
+        private const val YTDLP_BATCH_SIZE = 8
+        private const val ANALYSIS_TIMEOUT_MS = 45_000L
+        private const val NEWPIPE_ANALYSIS_TIMEOUT_MS = 45_000L
+        private const val NEWPIPE_BOT_COOLDOWN_MS = 5L * 60L * 1000L
+
+        @Volatile
+        private var newPipePlayerBlockedUntilMs: Long = 0L
+
+        internal fun isNewPipePlayerAvailable(nowMs: Long = System.currentTimeMillis()): Boolean =
+            nowMs >= newPipePlayerBlockedUntilMs
+
+        internal fun noteNewPipeFailure(result: RouteResult, nowMs: Long = System.currentTimeMillis()) {
+            if (result is RouteResult.PermanentError && result.isSignInOrAgeGate) {
+                val m = result.rawMessage.lowercase()
+                // Only trip IP-wide player cooldown for bot/anonymous watch blocks, not video-specific members/age gates
+                val isVideoSpecificGate = m.contains("members") ||
+                    Regex("\\bage[- ]?(restricted|gated|verif)\\b").containsMatchIn(m)
+                if (!isVideoSpecificGate) {
+                    newPipePlayerBlockedUntilMs = nowMs + NEWPIPE_BOT_COOLDOWN_MS
+                }
+            }
+        }
+
+        /**
+         * yt-dlp `--flat-playlist` frequently emits `"availability": null`.
+         * Android's `JSONObject.optString("availability", "public")` returns the literal `"null"`,
+         * so missing, null, `"null"`, `"public"`, and `"unlisted"` entries are all treated as playable.
+         */
+        internal fun isEntryAvailabilityPlayable(availability: String?): Boolean {
+            val norm = availability?.trim()?.lowercase().orEmpty()
+            return norm.isEmpty() || norm == "null" || norm == "public" || norm == "unlisted"
+        }
+
+        internal fun JSONObject.optNonNullString(key: String, fallback: String = ""): String =
+            if (isNull(key)) fallback else optString(key, fallback)
 
         /** §2.5 URL test before Router (§2.1). */
         fun isPlaylistUrl(url: String): Boolean {
@@ -552,8 +588,9 @@ class PlaylistEngine(
     }
 
     /**
-     * Reads `--flat-playlist --playlist-end 501` via yt-dlp ONLY (ignoring NewPipe per playlist rule),
-     * routes HLS/DASH manifest URLs through N_m3u8DL-RE -> fallback yt-dlp, then checks 1st playable entry.
+     * Reads playlist metadata via NewPipeExtractor (fast pure-JVM path) for supported domains
+     * like YouTube/SoundCloud, falling back to `yt-dlp --flat-playlist --playlist-end 501`.
+     * Manifest URLs (.m3u8/.mpd) route through N_m3u8DL-RE -> fallback yt-dlp.
      */
     suspend fun checkPlaylist(
         url: String,
@@ -562,15 +599,16 @@ class PlaylistEngine(
         onRetry: ((attempt: Int, maxRetries: Int) -> Unit)? = null,
     ): PlaylistCheckResult = withContext(Dispatchers.IO) {
         try {
-            if (containsHlsOrDash(url)) {
-                val manifestProbe = extractEntryStreams(url, headers, maxRetries, onRetry)
+            val cleanUrl = YtDlpEngine.sanitizeUrlInput(url).trim()
+            if (containsHlsOrDash(cleanUrl)) {
+                val manifestProbe = extractEntryStreams(cleanUrl, headers, maxRetries, onRetry)
                 if (manifestProbe is RouteResult.Fetched && hasAnyStreams(manifestProbe.result)) {
-                    PlaylistStreamCache.put(url, manifestProbe.result)
+                    PlaylistStreamCache.put(cleanUrl, manifestProbe.result)
                     val title = manifestProbe.result.pageTitle?.ifBlank { null } ?: "HLS Playlist"
                     val entry = PlaylistEntry(
                         id = "hls_0",
                         title = title,
-                        url = url,
+                        url = cleanUrl,
                         thumbnailUrl = manifestProbe.result.thumbnailUrl,
                         durationMs = manifestProbe.result.durationMs,
                         playlistIndex = 0,
@@ -579,8 +617,8 @@ class PlaylistEngine(
                         PlaylistInfo(
                             playlistId = UUID.randomUUID().toString(),
                             title = title,
-                            sourceLabel = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("HLS"),
-                            sourceUrl = url,
+                            sourceLabel = runCatching { Uri.parse(cleanUrl).host.orEmpty() }.getOrDefault("HLS"),
+                            sourceUrl = cleanUrl,
                             entries = listOf(entry),
                             firstThumbnailUrl = manifestProbe.result.thumbnailUrl,
                             headers = headers,
@@ -589,19 +627,65 @@ class PlaylistEngine(
                 }
             }
 
+            // Fast pure-JVM path for NewPipe-supported playlists (avoids Python yt-dlp startup).
+            if (!headers.hasAuthOrCookie() && NewPipeEngine.isSupported(cleanUrl)) {
+                val npMeta = runCatching {
+                    withTimeout(NEWPIPE_ANALYSIS_TIMEOUT_MS) {
+                        newPipeEngine.extractPlaylistMetadata(cleanUrl, MAX_ENTRIES)
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException && err !is TimeoutCancellationException) throw err
+                    Log.w(TAG, "NewPipe playlist fetch failed (${err.message}); falling back to yt-dlp")
+                }.getOrNull()
+
+                if (npMeta != null) {
+                    if (npMeta.entries.isEmpty()) {
+                        return@withContext if (npMeta.unavailableCount > 0) {
+                            PlaylistCheckResult.AllUnavailable
+                        } else {
+                            PlaylistCheckResult.EmptyPlaylist
+                        }
+                    }
+                    val firstEntry = npMeta.entries.first()
+                    val firstFetch = extractEntryStreams(firstEntry.url, headers, maxRetries, onRetry)
+                    if (firstFetch is RouteResult.Fetched && hasAnyStreams(firstFetch.result)) {
+                        PlaylistStreamCache.put(firstEntry.url, firstFetch.result)
+                        return@withContext PlaylistCheckResult.Ready(
+                            PlaylistInfo(
+                                playlistId = npMeta.playlistId,
+                                title = npMeta.title,
+                                sourceLabel = npMeta.sourceLabel,
+                                sourceUrl = cleanUrl,
+                                entries = npMeta.entries,
+                                unavailableCount = npMeta.unavailableCount,
+                                truncatedAt500 = npMeta.truncated,
+                                firstThumbnailUrl = npMeta.firstThumbnailUrl ?: firstFetch.result.thumbnailUrl,
+                                headers = headers,
+                            )
+                        )
+                    }
+                    val mappedError = if (firstFetch is RouteResult.Fetched) RouteResult.EmptyFormatList else firstFetch
+                    return@withContext PlaylistCheckResult.Failure(mappedError)
+                }
+            }
+
             ytDlpEngine.ensureInitialized()
-            val req = YoutubeDLRequest(url).apply {
+            val req = YoutubeDLRequest(cleanUrl).apply {
                 addOption("-J")
                 addOption("--flat-playlist")
                 addOption("--playlist-end", (MAX_ENTRIES + 1).toString())
                 addOption("--no-check-certificates")
                 addOption("--socket-timeout", "15")
                 addOption("--no-warnings")
-                headers.userAgent?.let { addOption("--user-agent", it) }
-                headers.referer?.let { addOption("--referer", it) }
-                headers.cookie?.let { addOption("--add-header", "Cookie:$it") }
-                headers.origin?.let { addOption("--add-header", "Origin:$it") }
-                headers.custom.forEach { h -> addOption("--add-header", "${h.key}:${h.value}") }
+                headers.userAgent?.let { YtDlpEngine.sanitizeCommandArg(it) }?.takeIf { it.isNotEmpty() }?.let { addOption("--user-agent", it) }
+                headers.referer?.let { YtDlpEngine.sanitizeUrlInput(it).trim() }?.takeIf { it.isNotEmpty() }?.let { addOption("--referer", it) }
+                headers.cookie?.let { YtDlpEngine.sanitizeCommandArg(it) }?.takeIf { it.isNotEmpty() }?.let { addOption("--add-header", "Cookie:$it") }
+                headers.origin?.let { YtDlpEngine.sanitizeUrlInput(it).trim() }?.takeIf { it.isNotEmpty() }?.let { addOption("--add-header", "Origin:$it") }
+                headers.custom.forEach { h ->
+                    val k = YtDlpEngine.sanitizeCommandArg(h.key).trim()
+                    val v = YtDlpEngine.sanitizeCommandArg(h.value)
+                    if (k.isNotEmpty()) addOption("--add-header", "$k:$v")
+                }
             }
 
             val resp = YoutubeDL.getInstance().execute(req, null, null)
@@ -623,16 +707,15 @@ class PlaylistEngine(
 
             for (i in 0 until limit) {
                 val obj = entriesArr.optJSONObject(i) ?: continue
-                val title = obj.optString("title", "").trim()
-                val availability = obj.optString("availability", "public").lowercase()
-                val rawUrl = obj.optString("url", "").ifBlank { obj.optString("webpage_url", "") }
-                val vidId = obj.optString("id", "item_$i")
+                val title = obj.optNonNullString("title").trim()
+                val availability = obj.optNonNullString("availability")
+                val rawUrl = obj.optNonNullString("url").ifBlank { obj.optNonNullString("webpage_url") }
+                val vidId = obj.optNonNullString("id", "item_$i")
 
                 val isUnavailableTitle = title.equals("[Private video]", ignoreCase = true) ||
                     title.equals("[Deleted video]", ignoreCase = true) ||
                     title.equals("[Unavailable video]", ignoreCase = true)
-                val isUnavailableAvail = availability.isNotBlank() &&
-                    availability !in setOf("public", "unlisted")
+                val isUnavailableAvail = !isEntryAvailabilityPlayable(availability)
 
                 val entryUrl = when {
                     rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
@@ -645,11 +728,11 @@ class PlaylistEngine(
                     unavailableCount++
                 } else {
                     val durSec = obj.optDouble("duration", 0.0).toLong()
-                    val thumb = obj.optString("thumbnail", "").ifBlank {
+                    val thumb = obj.optNonNullString("thumbnail").ifBlank {
                         obj.optJSONArray("thumbnails")?.let { arr ->
-                            if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url", "") else null
-                        }
-                    }?.ifBlank { null }
+                            if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optNonNullString("url") else null
+                        }.orEmpty()
+                    }.ifBlank { null }
 
                     playable += PlaylistEntry(
                         id = vidId,
@@ -683,8 +766,8 @@ class PlaylistEngine(
                 host.contains("vimeo.com") -> "Vimeo"
                 else -> host.removePrefix("www.").ifBlank { "Web" }
             }
-            val playlistTitle = root.optString("title", "").ifBlank { "Playlist" }
-            val playlistId = root.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+            val playlistTitle = root.optNonNullString("title").ifBlank { "Playlist" }
+            val playlistId = root.optNonNullString("id").ifBlank { UUID.randomUUID().toString() }
             val firstThumb = playable.firstNotNullOfOrNull { it.thumbnailUrl } ?: firstFetch.result.thumbnailUrl
 
             PlaylistCheckResult.Ready(
@@ -700,6 +783,8 @@ class PlaylistEngine(
                     headers = headers,
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Playlist check failed: ${e.message}", e)
             PlaylistCheckResult.Failure(DownloadRouter.classifyErrorMessage(e.message ?: e.toString()))
@@ -707,8 +792,9 @@ class PlaylistEngine(
     }
 
     /**
-     * Playlist entry stream extraction: ignores NewPipe; if entry contains an HLS/DASH manifest
-     * URL (.m3u8 / .mpd), tries N_m3u8DL-RE first and falls back to yt-dlp if it fails.
+     * Playlist entry stream extraction:
+     * - HLS/DASH manifest URLs try N_m3u8DL-RE first -> fallback yt-dlp.
+     * - NewPipe-supported URLs (without cookies/auth) try fast pure-JVM NewPipeExtractor first -> fallback yt-dlp.
      */
     suspend fun extractEntryStreams(
         videoUrl: String,
@@ -721,6 +807,8 @@ class PlaylistEngine(
                 withTimeout(ANALYSIS_TIMEOUT_MS) {
                     n3u8Engine.probeManifest(videoUrl, headers)
                 }
+            } catch (e: CancellationException) {
+                if (e is TimeoutCancellationException) DownloadRouter.classifyErrorMessage("Timed out") else throw e
             } catch (e: Exception) {
                 DownloadRouter.classifyErrorMessage(e.message ?: "N_m3u8DL-RE probe failed")
             }
@@ -737,6 +825,32 @@ class PlaylistEngine(
                 return n3Res
             }
             Log.w(TAG, "HLS/DASH playlist entry N_m3u8DL-RE failed -> falling back to yt-dlp for $videoUrl")
+        } else if (!headers.hasAuthOrCookie() && isNewPipePlayerAvailable() && NewPipeEngine.isSupported(videoUrl)) {
+            val npRes = try {
+                withTimeout(NEWPIPE_ANALYSIS_TIMEOUT_MS) {
+                    newPipeEngine.extract(videoUrl, headers)
+                }
+            } catch (e: CancellationException) {
+                if (e is TimeoutCancellationException) DownloadRouter.classifyErrorMessage("Timed out") else throw e
+            } catch (e: Exception) {
+                DownloadRouter.classifyErrorMessage(e.message ?: "NewPipe extraction failed")
+            }
+            if (npRes is RouteResult.Fetched && hasAnyStreams(npRes.result)) {
+                val raw = npRes.result.reportedStreamCount
+                val synth = synthesizeMixStreams(
+                    npRes.result.videoOnlyStreams,
+                    npRes.result.audioOnlyStreams,
+                    npRes.result.mixStreams,
+                )
+                return RouteResult.Fetched(npRes.result.copy(mixStreams = synth, rawStreamCount = raw))
+            }
+            if (npRes is RouteResult.NoInternet) {
+                return npRes
+            }
+            // Note: Do NOT return PermanentError from NewPipe (e.g. SignInConfirmNotBotException);
+            // YouTube often allows yt-dlp cleanly from the same IP when NewPipe's player endpoint is bot-blocked.
+            noteNewPipeFailure(npRes)
+            Log.w(TAG, "NewPipe playlist entry failed -> falling back to yt-dlp for $videoUrl")
         }
         return extractSingleVideoYtDlpWithRetry(videoUrl, headers, maxRetries, onRetry)
     }
@@ -777,12 +891,15 @@ class PlaylistEngine(
         return lastResult
     }
 
-    /** §2.5 Analyzes every playable video with concurrency=3, 30s timeout, 1 retry, 10-min cache. */
+    /**
+     * Analyzes playable videos in parallel:
+     * - NewPipe-supported URLs (without cookies/auth) run at concurrency 8 in pure JVM/OkHttp.
+     * - Remaining URLs are batched (6 per yt-dlp invocation) to minimize Python startups.
+     */
     suspend fun analyzePlaylist(
         session: PlaylistSessionState,
         onProgress: (done: Int, total: Int, currentTitle: String?) -> Unit,
     ) = coroutineScope {
-        val semaphore = Semaphore(ANALYSIS_CONCURRENCY)
         val entries = session.info.entries
         val total = entries.size
         val doneCounter = AtomicInteger(0)
@@ -801,34 +918,107 @@ class PlaylistEngine(
         }
         onProgress(doneCounter.get(), total, entries.firstOrNull { session.analyses[it.id]?.state != PlaylistVideoState.READY }?.title)
 
-        val jobs = entries.filter { entry ->
+        val pending = entries.filter { entry ->
             session.analyses[entry.id]?.state != PlaylistVideoState.READY
-        }.map { entry ->
+        }
+        val canUseNewPipe = !session.headers.hasAuthOrCookie() && isNewPipePlayerAvailable()
+        val (fastEntries, otherEntries) = pending.partition { entry ->
+            canUseNewPipe && !containsHlsOrDash(entry.url) && NewPipeEngine.isSupported(entry.url)
+        }
+
+        fun recordOutcome(entry: PlaylistEntry, res: RouteResult) {
+            if (res is RouteResult.Fetched && hasAnyStreams(res.result)) {
+                val raw = res.result.reportedStreamCount
+                val synth = synthesizeMixStreams(
+                    res.result.videoOnlyStreams,
+                    res.result.audioOnlyStreams,
+                    res.result.mixStreams,
+                )
+                val namedResult = res.result.copy(
+                    mixStreams = synth,
+                    rawStreamCount = raw,
+                    pageTitle = res.result.pageTitle?.ifBlank { null } ?: entry.title,
+                    thumbnailUrl = res.result.thumbnailUrl ?: entry.thumbnailUrl ?: session.info.firstThumbnailUrl,
+                )
+                PlaylistStreamCache.put(entry.url, namedResult)
+                session.analyses[entry.id] = PlaylistVideoAnalysis(entry, PlaylistVideoState.READY, namedResult)
+            } else {
+                val errStr = when (res) {
+                    is RouteResult.PermanentError -> res.rawMessage
+                    is RouteResult.ExtractorError -> res.rawMessage
+                    else -> "Couldn't read"
+                }
+                session.analyses[entry.id] = PlaylistVideoAnalysis(entry, PlaylistVideoState.FAILED, error = errStr)
+            }
+            onProgress(doneCounter.incrementAndGet(), total, entry.title)
+        }
+
+        val npSemaphore = Semaphore(NEWPIPE_ANALYSIS_CONCURRENCY)
+        val fastFallbackEntries = java.util.Collections.synchronizedList(mutableListOf<PlaylistEntry>())
+        val fastJobs = fastEntries.map { entry ->
             async(Dispatchers.IO) {
-                semaphore.withPermit {
+                npSemaphore.withPermit {
                     if (!isActive) return@withPermit
-                    onProgress(doneCounter.get(), total, entry.title)
-                    val res = extractEntryStreams(entry.url, session.headers, maxRetries = 1)
-                    if (res is RouteResult.Fetched && hasAnyStreams(res.result)) {
-                        val namedResult = res.result.copy(
-                            pageTitle = res.result.pageTitle?.ifBlank { null } ?: entry.title,
-                            thumbnailUrl = res.result.thumbnailUrl ?: entry.thumbnailUrl ?: session.info.firstThumbnailUrl,
-                        )
-                        PlaylistStreamCache.put(entry.url, namedResult)
-                        session.analyses[entry.id] = PlaylistVideoAnalysis(entry, PlaylistVideoState.READY, namedResult)
-                    } else {
-                        val errStr = when (res) {
-                            is RouteResult.PermanentError -> res.rawMessage
-                            is RouteResult.ExtractorError -> res.rawMessage
-                            else -> "Couldn't read"
-                        }
-                        session.analyses[entry.id] = PlaylistVideoAnalysis(entry, PlaylistVideoState.FAILED, error = errStr)
+                    if (!isNewPipePlayerAvailable()) {
+                        fastFallbackEntries.add(entry)
+                        return@withPermit
                     }
-                    onProgress(doneCounter.incrementAndGet(), total, entry.title)
+                    onProgress(doneCounter.get(), total, entry.title)
+                    val npRes = try {
+                        withTimeout(NEWPIPE_ANALYSIS_TIMEOUT_MS) {
+                            newPipeEngine.extract(entry.url, session.headers)
+                        }
+                    } catch (e: CancellationException) {
+                        if (e is TimeoutCancellationException) DownloadRouter.classifyErrorMessage("Timed out") else throw e
+                    } catch (e: Exception) {
+                        DownloadRouter.classifyErrorMessage(e.message ?: "NewPipe extraction failed")
+                    }
+                    if (npRes is RouteResult.Fetched && hasAnyStreams(npRes.result)) {
+                        recordOutcome(entry, npRes)
+                    } else if (npRes is RouteResult.NoInternet) {
+                        recordOutcome(entry, npRes)
+                    } else {
+                        noteNewPipeFailure(npRes)
+                        fastFallbackEntries.add(entry)
+                    }
                 }
             }
         }
-        jobs.awaitAll()
+        fastJobs.awaitAll()
+
+        val remainingOther = otherEntries + fastFallbackEntries
+        val otherSemaphore = Semaphore(ANALYSIS_CONCURRENCY)
+        val (hlsEntries, ytBatchEntries) = remainingOther.partition { containsHlsOrDash(it.url) }
+        val hlsJobs = hlsEntries.map { entry ->
+            async(Dispatchers.IO) {
+                otherSemaphore.withPermit {
+                    if (!isActive) return@withPermit
+                    onProgress(doneCounter.get(), total, entry.title)
+                    val res = extractEntryStreams(entry.url, session.headers, maxRetries = 1)
+                    recordOutcome(entry, res)
+                }
+            }
+        }
+        val batchJobs = ytBatchEntries.chunked(YTDLP_BATCH_SIZE).map { batch ->
+            async(Dispatchers.IO) {
+                otherSemaphore.withPermit {
+                    if (!isActive) return@withPermit
+                    onProgress(doneCounter.get(), total, batch.firstOrNull()?.title)
+                    val batchResults = ytDlpEngine.extractBatch(batch.map { it.url }, session.headers)
+                    for (entry in batch) {
+                        if (!isActive) return@withPermit
+                        val batchRes = batchResults[entry.url]
+                        if (batchRes is RouteResult.Fetched && hasAnyStreams(batchRes.result)) {
+                            recordOutcome(entry, batchRes)
+                        } else {
+                            val fallbackRes = extractSingleVideoYtDlpWithRetry(entry.url, session.headers, maxRetries = 1)
+                            recordOutcome(entry, fallbackRes)
+                        }
+                    }
+                }
+            }
+        }
+        (hlsJobs + batchJobs).awaitAll()
     }
 
     private fun hasAnyStreams(res: FetchResult): Boolean =

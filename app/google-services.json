@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "586424535087",
+    "project_id": "vidgrab--advance-downloader",
+    "storage_bucket": "vidgrab--advance-downloader.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:586424535087:android:6a13a9a911f63fcb059eda",
+        "android_client_info": {
+          "package_name": "com.videodownloader.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAeMowFMVJ6bU84WZT7jsN8oT8zFQZOAu8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:586424535087:android:3a6c3f959c6b054e059eda",
+        "android_client_info": {
+          "package_name": "com.videodownloader.app.debug"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAeMowFMVJ6bU84WZT7jsN8oT8zFQZOAu8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
